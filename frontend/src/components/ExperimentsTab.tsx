@@ -139,15 +139,24 @@ export const ExperimentsTab: React.FC<Props> = ({
     });
   };
 
-  const datasetNameById = (id: string) =>
-    project.datasets.find((d) => d.id === id)?.name || id || '—';
+  const datasetMap = React.useMemo(() => {
+    const m = new Map<string, string>();
+    for (const d of project.datasets) m.set(d.id, d.name);
+    return m;
+  }, [project.datasets]);
 
-  const filtered = experiments.filter((exp) => {
-    if (rqFilter && !exp.rqIds?.includes(rqFilter)) return false;
-    if (datasetFilter !== 'all' && exp.datasetId !== datasetFilter) return false;
-    if (starredOnly && !exp.starred) return false;
-    return true;
-  });
+  const datasetNameById = (id: string) => datasetMap.get(id) || id || '—';
+
+  const filtered = React.useMemo(
+    () =>
+      experiments.filter((exp) => {
+        if (rqFilter && !exp.rqIds?.includes(rqFilter)) return false;
+        if (datasetFilter !== 'all' && exp.datasetId !== datasetFilter) return false;
+        if (starredOnly && !exp.starred) return false;
+        return true;
+      }),
+    [experiments, rqFilter, datasetFilter, starredOnly]
+  );
 
   // Build grouped sections
   type ExpGroup = {
@@ -159,59 +168,61 @@ export const ExperimentsTab: React.FC<Props> = ({
     preset?: { datasetId?: string; rqId?: string; status?: string };
   };
 
-  const groups: ExpGroup[] = [];
-  if (groupBy === 'none') {
-    groups.push({ key: 'all', title: 'All Experiments', items: filtered });
-  } else if (groupBy === 'dataset') {
-    for (const ds of project.datasets) {
-      if (datasetFilter !== 'all' && datasetFilter !== ds.id) continue;
-      const items = filtered.filter((e) => e.datasetId === ds.id);
-      if (items.length > 0 || datasetFilter === ds.id) {
-        groups.push({
-          key: `ds-${ds.id}`,
-          title: ds.name,
-          subtitle: ds.domain || ds.splitInfo,
-          items,
-          preset: { datasetId: ds.id },
-        });
+  const groups = React.useMemo(() => {
+    const result: ExpGroup[] = [];
+    if (groupBy === 'none') {
+      result.push({ key: 'all', title: 'All Experiments', items: filtered });
+    } else if (groupBy === 'dataset') {
+      for (const ds of project.datasets) {
+        if (datasetFilter !== 'all' && datasetFilter !== ds.id) continue;
+        const items = filtered.filter((e) => e.datasetId === ds.id);
+        if (items.length > 0 || datasetFilter === ds.id) {
+          result.push({
+            key: `ds-${ds.id}`,
+            title: ds.name,
+            subtitle: ds.domain || ds.splitInfo,
+            items,
+            preset: { datasetId: ds.id },
+          });
+        }
+      }
+      const unassigned = filtered.filter((e) => !e.datasetId || !datasetMap.has(e.datasetId));
+      if (unassigned.length > 0) {
+        result.push({ key: 'ds-other', title: 'Unassigned Dataset', items: unassigned });
+      }
+    } else if (groupBy === 'rq') {
+      for (const rq of rqs) {
+        const items = filtered.filter((e) => e.rqIds?.includes(rq.id));
+        if (items.length > 0) {
+          result.push({
+            key: `rq-${rq.id}`,
+            title: rq.id,
+            subtitle: rq.title,
+            items,
+            preset: { rqId: rq.id },
+          });
+        }
+      }
+      const unassigned = filtered.filter((e) => !e.rqIds || e.rqIds.length === 0);
+      if (unassigned.length > 0) {
+        result.push({ key: 'rq-none', title: 'Unassigned RQ', items: unassigned });
+      }
+    } else if (groupBy === 'status') {
+      for (const st of ['running', 'done', 'planned', 'abandoned']) {
+        const items = filtered.filter((e) => e.status === st);
+        if (items.length > 0) {
+          result.push({
+            key: `st-${st}`,
+            title: st.charAt(0).toUpperCase() + st.slice(1),
+            statusDot: STATUS_DOT[st],
+            items,
+            preset: { status: st },
+          });
+        }
       }
     }
-    const knownDs = new Set(project.datasets.map((d) => d.id));
-    const unassigned = filtered.filter((e) => !e.datasetId || !knownDs.has(e.datasetId));
-    if (unassigned.length > 0) {
-      groups.push({ key: 'ds-other', title: 'Unassigned Dataset', items: unassigned });
-    }
-  } else if (groupBy === 'rq') {
-    for (const rq of rqs) {
-      const items = filtered.filter((e) => e.rqIds?.includes(rq.id));
-      if (items.length > 0) {
-        groups.push({
-          key: `rq-${rq.id}`,
-          title: rq.id,
-          subtitle: rq.title,
-          items,
-          preset: { rqId: rq.id },
-        });
-      }
-    }
-    const unassigned = filtered.filter((e) => !e.rqIds || e.rqIds.length === 0);
-    if (unassigned.length > 0) {
-      groups.push({ key: 'rq-none', title: 'Unassigned RQ', items: unassigned });
-    }
-  } else if (groupBy === 'status') {
-    for (const st of ['running', 'done', 'planned', 'abandoned']) {
-      const items = filtered.filter((e) => e.status === st);
-      if (items.length > 0) {
-        groups.push({
-          key: `st-${st}`,
-          title: st.charAt(0).toUpperCase() + st.slice(1),
-          statusDot: STATUS_DOT[st],
-          items,
-          preset: { status: st },
-        });
-      }
-    }
-  }
+    return result;
+  }, [groupBy, filtered, project.datasets, datasetFilter, datasetMap, rqs]);
 
   const isGrouped = groupBy !== 'none';
   const showDatasetCol = groupBy !== 'dataset';

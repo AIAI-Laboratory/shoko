@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   Search,
   FilePlus,
@@ -94,11 +94,32 @@ interface PaperTableProps {
   toggleSort: (key: SortKey) => void;
 }
 
-function PaperTable({ papers, selectedPaperId, onSelect, onOpen, sortKey, sortAsc, toggleSort }: PaperTableProps) {
+const fastCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+const PaperTable = React.memo(function PaperTable({
+  papers,
+  selectedPaperId,
+  onSelect,
+  onOpen,
+  sortKey,
+  sortAsc,
+  toggleSort,
+  resetKey,
+}: PaperTableProps & { resetKey: string }) {
   const viewport = React.useRef<HTMLDivElement>(null);
   const [topRow, setTopRow] = useState(0);
   const [rowHeight, setRowHeight] = useState(28);
   const [height, setHeight] = useState(840);
+  const hasMeasuredRow = React.useRef(false);
+
+  // Reset scroll position when filter/sort changes without unmounting the table or ResizeObserver.
+  useEffect(() => {
+    const container = viewport.current;
+    if (container && container.scrollTop !== 0) {
+      container.scrollTop = 0;
+    }
+    setTopRow(0);
+  }, [resetKey]);
 
   // The app's zoom shortcuts change the root font size and thus the table's row height.
   React.useLayoutEffect(() => {
@@ -108,7 +129,8 @@ function PaperTable({ papers, selectedPaperId, onSelect, onOpen, sortKey, sortAs
       if (!container.clientHeight) return;
       setHeight(container.clientHeight);
       const measured = container.querySelector('tr[aria-rowindex]')?.getBoundingClientRect().height;
-      if (measured) {
+      if (measured && measured > 0) {
+        hasMeasuredRow.current = true;
         setRowHeight(measured);
         setTopRow(Math.floor(container.scrollTop / measured));
       }
@@ -119,7 +141,17 @@ function PaperTable({ papers, selectedPaperId, onSelect, onOpen, sortKey, sortAs
     const header = container.querySelector('thead');
     if (header) observer.observe(header);
     return () => observer.disconnect();
-  }, [papers]);
+  }, []);
+
+  // Measure row height once rows first appear if initially empty.
+  React.useLayoutEffect(() => {
+    if (hasMeasuredRow.current || papers.length === 0) return;
+    const measured = viewport.current?.querySelector('tr[aria-rowindex]')?.getBoundingClientRect().height;
+    if (measured && measured > 0) {
+      hasMeasuredRow.current = true;
+      setRowHeight(measured);
+    }
+  }, [papers.length]);
 
   const overscan = 8;
   const visibleCount = Math.ceil(height / rowHeight);
@@ -267,9 +299,9 @@ function PaperTable({ papers, selectedPaperId, onSelect, onOpen, sortKey, sortAs
       </table>
     </div>
   );
-}
+});
 
-export const LibraryView: React.FC<Props> = ({
+export const LibraryView: React.FC<Props> = React.memo(({
   index,
   selectedFolder,
   selectedTag,
@@ -283,11 +315,18 @@ export const LibraryView: React.FC<Props> = ({
 }) => {
   const confirm = useConfirm();
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [sortKey, setSortKey] = useState<SortKey>('year');
   const [sortAsc, setSortAsc] = useState(false);
 
+  const paperById = useMemo(() => {
+    const map = new Map<string, LibraryPaper>();
+    for (const p of index.papers) map.set(p.id, p);
+    return map;
+  }, [index.papers]);
+
   const [selectedPaperId, setSelectedPaperId] = useState<string | null>(null);
-  const selectedPaper = index.papers.find((p) => p.id === selectedPaperId) || null;
+  const selectedPaper = selectedPaperId ? paperById.get(selectedPaperId) || null : null;
 
   // Right Inspector state (Zotero 7 Accordion Sections)
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
@@ -341,16 +380,56 @@ export const LibraryView: React.FC<Props> = ({
     }
     setEditDraft({ ...selectedPaper, tags: [...(selectedPaper.tags || [])] });
     setDirtyInfo(false);
-    GetLibraryHighlights(selectedPaper.id)
-      .then((h) => setSelectedHighlights((h as unknown as LibraryHighlight[]) || []))
-      .catch(() => setSelectedHighlights([]));
-    GetPaperBibTeX(selectedPaper.id)
-      .then((b) => setSelectedBibTeX(b))
-      .catch(() => setSelectedBibTeX(''));
+    setSelectedHighlights([]);
+    setSelectedBibTeX('');
   }, [selectedPaperId, selectedPaper?.updatedAt]);
+
+  // Lazy-load highlights only when the Notes accordion is open (with race guard).
+  useEffect(() => {
+    if (!selectedPaper || !openSections.notes) return;
+    let cancelled = false;
+    GetLibraryHighlights(selectedPaper.id)
+      .then((h) => {
+        if (!cancelled) setSelectedHighlights((h as unknown as LibraryHighlight[]) || []);
+      })
+      .catch(() => {
+        if (!cancelled) setSelectedHighlights([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPaper?.id, selectedPaper?.updatedAt, openSections.notes]);
+
+  // Lazy-load BibTeX only when the BibTeX accordion is open (with race guard).
+  useEffect(() => {
+    if (!selectedPaper || !openSections.bibtex) return;
+    let cancelled = false;
+    GetPaperBibTeX(selectedPaper.id)
+      .then((b) => {
+        if (!cancelled) setSelectedBibTeX(b);
+      })
+      .catch(() => {
+        if (!cancelled) setSelectedBibTeX('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPaper?.id, selectedPaper?.updatedAt, openSections.bibtex]);
 
   const currentRealFolderId =
     selectedFolder !== '__all__' && selectedFolder !== '__pdf__' ? selectedFolder : '';
+
+  // Precompute lowercased search haystacks once per library update (avoids ~35k allocations/keystroke).
+  const searchHaystackById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of index.papers) {
+      map.set(
+        p.id,
+        `${p.title}\0${p.authors}\0${p.citeKey}\0${p.venue || ''}\0${p.year || ''}\0${p.doi || ''}\0${(p.tags || []).join('\0')}`.toLowerCase()
+      );
+    }
+    return map;
+  }, [index.papers]);
 
   // Collect folder + all descendant subfolder IDs so clicking a parent folder shows nested items too!
   const matchingFolderIds = useMemo(() => {
@@ -376,26 +455,19 @@ export const LibraryView: React.FC<Props> = ({
       return !selectedTag || (p.tags || []).includes(selectedTag);
     });
     return list.sort((a, b) => {
-      const av = String(a[sortKey] || '').toLowerCase();
-      const bv = String(b[sortKey] || '').toLowerCase();
-      const cmp = av.localeCompare(bv);
+      const av = String(a[sortKey] || '');
+      const bv = String(b[sortKey] || '');
+      const cmp = fastCollator.compare(av, bv);
       return sortAsc ? cmp : -cmp;
     });
   }, [index.papers, selectedFolder, matchingFolderIds, selectedTag, sortKey, sortAsc]);
 
   const filteredAndSorted = useMemo(() => {
-    if (!search.trim()) return sortedPapers;
-    const q = search.toLowerCase();
-    return sortedPapers.filter((p) =>
-      p.title.toLowerCase().includes(q) ||
-      p.authors.toLowerCase().includes(q) ||
-      p.citeKey.toLowerCase().includes(q) ||
-      (p.venue || '').toLowerCase().includes(q) ||
-      (p.year || '').toLowerCase().includes(q) ||
-      (p.doi || '').toLowerCase().includes(q) ||
-      (p.tags || []).some((tag) => tag.toLowerCase().includes(q))
-    );
-  }, [sortedPapers, search]);
+    const trimmed = deferredSearch.trim();
+    if (!trimmed) return sortedPapers;
+    const q = trimmed.toLowerCase();
+    return sortedPapers.filter((p) => (searchHaystackById.get(p.id) || '').includes(q));
+  }, [sortedPapers, deferredSearch, searchHaystackById]);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -460,25 +532,41 @@ export const LibraryView: React.FC<Props> = ({
     if (files.length === 0) return;
 
     let lastId = '';
-    for (const file of files) {
-      await new Promise<void>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = async () => {
-          try {
-            const b64 = String(reader.result || '');
-            const saved = (await UploadPDFToNewPaper(
-              file.name,
-              b64,
-              currentRealFolderId
-            )) as unknown as LibraryPaper;
+    // Stream raw PDF bytes directly over HTTP (avoids 4x Base64/JSON IPC memory & main-thread decode).
+    await Promise.all(
+      files.map(async (file) => {
+        try {
+          const qs = new URLSearchParams({ filename: file.name, folderId: currentRealFolderId });
+          const resp = await fetch(`/local-pdf-upload?${qs.toString()}`, {
+            method: 'POST',
+            body: file,
+          });
+          if (resp.ok) {
+            const saved = (await resp.json()) as LibraryPaper;
             if (saved?.id) lastId = saved.id;
-          } finally {
-            resolve();
+            return;
           }
-        };
-        reader.readAsDataURL(file);
-      });
-    }
+        } catch {}
+        // Fallback to Wails IPC if HTTP upload endpoint is unavailable
+        await new Promise<void>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = async () => {
+            try {
+              const b64 = String(reader.result || '');
+              const saved = (await UploadPDFToNewPaper(
+                file.name,
+                b64,
+                currentRealFolderId
+              )) as unknown as LibraryPaper;
+              if (saved?.id) lastId = saved.id;
+            } finally {
+              resolve();
+            }
+          };
+          reader.readAsDataURL(file);
+        });
+      })
+    );
     await onReloadLibrary();
     if (lastId) setSelectedPaperId(lastId);
     onNotify(`Added ${files.length} PDF(s)`);
@@ -641,7 +729,7 @@ export const LibraryView: React.FC<Props> = ({
     >
       {/* Keep open PDF Reader Tabs mounted (hidden when inactive) so scroll position is preserved! */}
       {openTabIds.map((pid) => {
-        const paper = index.papers.find((p) => p.id === pid);
+        const paper = paperById.get(pid);
         if (!paper) return null;
         const isVisible = activeTabId === pid;
         return (
@@ -653,8 +741,9 @@ export const LibraryView: React.FC<Props> = ({
               paper={paper}
               embedded
               active={isVisible}
-              onPaperUpdated={() => onReloadLibrary()}
-              onClose={() => onClosePaperTab(pid)}
+              onPaperUpdated={onReloadLibrary}
+              onClose={onClosePaperTab}
+              paperIdForClose={pid}
             />
           </div>
         );
@@ -776,7 +865,7 @@ export const LibraryView: React.FC<Props> = ({
         <div className="flex-1 flex min-h-0">
           {/* Center: High-Density Striped Zotero Table */}
           <PaperTable
-            key={JSON.stringify([selectedFolder, selectedTag, search, sortKey, sortAsc])}
+            resetKey={`${selectedFolder}\0${selectedTag}\0${deferredSearch}\0${sortKey}\0${sortAsc}`}
             papers={filteredAndSorted}
             selectedPaperId={selectedPaperId}
             onSelect={setSelectedPaperId}
@@ -1583,4 +1672,4 @@ export const LibraryView: React.FC<Props> = ({
       )}
     </div>
   );
-};
+});

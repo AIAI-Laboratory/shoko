@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"Shoko/internal/models"
@@ -41,6 +43,7 @@ type FileEntry struct {
 	SHA256    string `json:"sha256"`
 	Size      int64  `json:"size"`
 	UpdatedAt string `json:"updatedAt"`
+	ModNano   int64  `json:"modNano,omitempty"`
 	Kind      string `json:"kind"` // "metadata" | "pdf"
 }
 
@@ -72,10 +75,12 @@ func NormalizeBaseURL(raw string) string {
 
 // Client performs WebDAV operations against a Shoko sync root.
 type Client struct {
-	baseURL string
-	user    string
-	pass    string
-	http    *http.Client
+	baseURL     string
+	user        string
+	pass        string
+	http        *http.Client
+	dirMu       sync.Mutex
+	ensuredDirs map[string]struct{}
 }
 
 func NewClient(cfg Config) (*Client, error) {
@@ -83,12 +88,30 @@ func NewClient(cfg Config) (*Client, error) {
 	if base == "" {
 		return nil, fmt.Errorf("WebDAV sync URL is empty")
 	}
+	transport := cfg.Transport
+	if transport == nil {
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			t := dt.Clone()
+			t.MaxIdleConns = 32
+			t.MaxIdleConnsPerHost = 16
+			t.MaxConnsPerHost = 16
+			transport = t
+		}
+	}
 	return &Client{
-		baseURL: base,
-		user:    strings.TrimSpace(cfg.Username),
-		pass:    cfg.Password,
-		http:    &http.Client{Timeout: 60 * time.Second, Transport: cfg.Transport},
+		baseURL:     base,
+		user:        strings.TrimSpace(cfg.Username),
+		pass:        cfg.Password,
+		http:        &http.Client{Timeout: 60 * time.Second, Transport: transport},
+		ensuredDirs: make(map[string]struct{}),
 	}, nil
+}
+
+func drainAndClose(body io.ReadCloser) {
+	if body != nil {
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}
 }
 
 func (c *Client) targetURL(rel string) string {
@@ -127,7 +150,7 @@ func (c *Client) Verify() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot reach WebDAV server: %w", err)
 	}
-	resp.Body.Close()
+	drainAndClose(resp.Body)
 
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusMultiStatus:
@@ -148,16 +171,33 @@ func (c *Client) Verify() (string, error) {
 func (c *Client) ensureDir(relDir string) error {
 	relDir = strings.Trim(strings.TrimSpace(relDir), "/")
 	if relDir == "" || relDir == "." {
+		c.dirMu.Lock()
+		if _, ok := c.ensuredDirs[""]; ok {
+			c.dirMu.Unlock()
+			return nil
+		}
+		c.dirMu.Unlock()
+
 		resp, err := c.do("MKCOL", c.baseURL+"/", nil, nil)
 		if err != nil {
 			return err
 		}
-		resp.Body.Close()
+		drainAndClose(resp.Body)
 		if resp.StatusCode == http.StatusCreated || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusOK {
+			c.dirMu.Lock()
+			c.ensuredDirs[""] = struct{}{}
+			c.dirMu.Unlock()
 			return nil
 		}
 		return fmt.Errorf("MKCOL %s failed (HTTP %d)", c.baseURL, resp.StatusCode)
 	}
+
+	c.dirMu.Lock()
+	if _, ok := c.ensuredDirs[relDir]; ok {
+		c.dirMu.Unlock()
+		return nil
+	}
+	c.dirMu.Unlock()
 
 	parts := strings.Split(relDir, "/")
 	cur := ""
@@ -167,16 +207,25 @@ func (c *Client) ensureDir(relDir string) error {
 		} else {
 			cur = cur + "/" + p
 		}
+		c.dirMu.Lock()
+		_, already := c.ensuredDirs[cur]
+		c.dirMu.Unlock()
+		if already {
+			continue
+		}
 		resp, err := c.do("MKCOL", c.targetURL(cur)+"/", nil, nil)
 		if err != nil {
 			return err
 		}
-		resp.Body.Close()
+		drainAndClose(resp.Body)
 		// 201 Created, 405 Method Not Allowed (already exists), 301/200 OK
 		if resp.StatusCode == http.StatusCreated ||
 			resp.StatusCode == http.StatusMethodNotAllowed ||
 			resp.StatusCode == http.StatusOK ||
 			resp.StatusCode == http.StatusMovedPermanently {
+			c.dirMu.Lock()
+			c.ensuredDirs[cur] = struct{}{}
+			c.dirMu.Unlock()
 			continue
 		}
 		return fmt.Errorf("MKCOL %s failed (HTTP %d)", cur, resp.StatusCode)
@@ -189,7 +238,7 @@ func (c *Client) GetFile(rel string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, false, nil
 	}
@@ -215,7 +264,7 @@ func (c *Client) PutFile(rel string, data []byte, contentType string) error {
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	drainAndClose(resp.Body)
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
@@ -227,7 +276,7 @@ func (c *Client) DeleteFile(rel string) error {
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	drainAndClose(resp.Body)
 	if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode < 300) {
 		return nil
 	}
@@ -270,8 +319,8 @@ func SyncWorkspace(dataDir string, cfg Config) (models.WorkspaceSyncReport, erro
 		}
 	}
 
-	// 3. Scan local workspace files
-	localFiles, err := scanLocalWorkspace(dataDir, cfg.IncludePDFs)
+	// 3. Scan local workspace files (reusing cached SHA-256 when size+mtime unchanged)
+	localFiles, err := scanLocalWorkspace(dataDir, cfg.IncludePDFs, baseManifest.Files)
 	if err != nil {
 		return report, fmt.Errorf("failed to scan local workspace: %w", err)
 	}
@@ -306,7 +355,22 @@ func SyncWorkspace(dataDir string, cfg Config) (models.WorkspaceSyncReport, erro
 		nextManifest.Files[p] = e
 	}
 
-	// 5. Reconcile each path
+	// 5. Partition reconciliation into fast local ops and concurrent network ops.
+	type syncAction int
+	const (
+		actUpload syncAction = iota
+		actDownload
+		actDeleteRemote
+		actConflict
+	)
+	type syncJob struct {
+		rel    string
+		action syncAction
+		loc    FileEntry
+		rem    FileEntry
+	}
+	var jobs []syncJob
+
 	for _, rel := range allPaths {
 		loc, hasLoc := localFiles[rel]
 		rem, hasRem := remoteManifest.Files[rel]
@@ -324,32 +388,14 @@ func SyncWorkspace(dataDir string, cfg Config) (models.WorkspaceSyncReport, erro
 				delete(nextManifest.Files, rel)
 				report.Deleted++
 			} else {
-				// New locally or modified locally -> upload
-				if err := uploadLocalFile(client, dataDir, rel); err != nil {
-					report.Warnings = append(report.Warnings, fmt.Sprintf("upload %s: %v", rel, err))
-					continue
-				}
-				nextManifest.Files[rel] = loc
-				report.Uploaded++
+				jobs = append(jobs, syncJob{rel: rel, action: actUpload, loc: loc})
 			}
 
 		case !hasLoc && hasRem:
 			if hasBase && rem.SHA256 == base.SHA256 {
-				// Deleted locally, untouched on remote -> delete remote
-				if err := client.DeleteFile(rel); err != nil {
-					report.Warnings = append(report.Warnings, fmt.Sprintf("delete remote %s: %v", rel, err))
-					continue
-				}
-				delete(nextManifest.Files, rel)
-				report.Deleted++
+				jobs = append(jobs, syncJob{rel: rel, action: actDeleteRemote})
 			} else {
-				// New or updated on remote -> download
-				if err := downloadRemoteFile(client, dataDir, rel); err != nil {
-					report.Warnings = append(report.Warnings, fmt.Sprintf("download %s: %v", rel, err))
-					continue
-				}
-				nextManifest.Files[rel] = rem
-				report.Downloaded++
+				jobs = append(jobs, syncJob{rel: rel, action: actDownload, rem: rem})
 			}
 
 		case hasLoc && hasRem:
@@ -357,36 +403,100 @@ func SyncWorkspace(dataDir string, cfg Config) (models.WorkspaceSyncReport, erro
 			remChanged := !hasBase || rem.SHA256 != base.SHA256
 
 			if locChanged && !remChanged {
-				if err := uploadLocalFile(client, dataDir, rel); err != nil {
-					report.Warnings = append(report.Warnings, fmt.Sprintf("upload %s: %v", rel, err))
-					continue
-				}
-				nextManifest.Files[rel] = loc
-				report.Uploaded++
+				jobs = append(jobs, syncJob{rel: rel, action: actUpload, loc: loc})
 			} else if !locChanged && remChanged {
-				if err := downloadRemoteFile(client, dataDir, rel); err != nil {
-					report.Warnings = append(report.Warnings, fmt.Sprintf("download %s: %v", rel, err))
-					continue
-				}
-				nextManifest.Files[rel] = rem
-				report.Downloaded++
+				jobs = append(jobs, syncJob{rel: rel, action: actDownload, rem: rem})
 			} else {
-				// Both sides changed -> smart merge for known YAML files, else LWW by UpdatedAt
-				mergedEntry, didMerge, err := resolveConflict(client, dataDir, rel, loc, rem)
-				if err != nil {
-					report.Warnings = append(report.Warnings, fmt.Sprintf("conflict %s: %v", rel, err))
-					continue
-				}
-				nextManifest.Files[rel] = mergedEntry
-				if didMerge {
-					report.Merged++
-				} else if mergedEntry.SHA256 == loc.SHA256 {
-					report.Uploaded++
-				} else {
-					report.Downloaded++
-				}
+				jobs = append(jobs, syncJob{rel: rel, action: actConflict, loc: loc, rem: rem})
 			}
 		}
+	}
+
+	if len(jobs) > 0 {
+		workers := 8
+		if len(jobs) < workers {
+			workers = len(jobs)
+		}
+		jobCh := make(chan syncJob, len(jobs))
+		for _, j := range jobs {
+			jobCh <- j
+		}
+		close(jobCh)
+
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for j := range jobCh {
+					switch j.action {
+					case actUpload:
+						if err := uploadLocalFile(client, dataDir, j.rel); err != nil {
+							mu.Lock()
+							report.Warnings = append(report.Warnings, fmt.Sprintf("upload %s: %v", j.rel, err))
+							mu.Unlock()
+							continue
+						}
+						mu.Lock()
+						nextManifest.Files[j.rel] = j.loc
+						report.Uploaded++
+						mu.Unlock()
+
+					case actDeleteRemote:
+						if err := client.DeleteFile(j.rel); err != nil {
+							mu.Lock()
+							report.Warnings = append(report.Warnings, fmt.Sprintf("delete remote %s: %v", j.rel, err))
+							mu.Unlock()
+							continue
+						}
+						mu.Lock()
+						delete(nextManifest.Files, j.rel)
+						report.Deleted++
+						mu.Unlock()
+
+					case actDownload:
+						if err := downloadRemoteFile(client, dataDir, j.rel); err != nil {
+							mu.Lock()
+							report.Warnings = append(report.Warnings, fmt.Sprintf("download %s: %v", j.rel, err))
+							mu.Unlock()
+							continue
+						}
+						entry := j.rem
+						if info, err := os.Stat(filepath.Join(dataDir, filepath.FromSlash(j.rel))); err == nil {
+							entry.ModNano = info.ModTime().UnixNano()
+						}
+						mu.Lock()
+						nextManifest.Files[j.rel] = entry
+						report.Downloaded++
+						mu.Unlock()
+
+					case actConflict:
+						mergedEntry, didMerge, err := resolveConflict(client, dataDir, j.rel, j.loc, j.rem)
+						if err != nil {
+							mu.Lock()
+							report.Warnings = append(report.Warnings, fmt.Sprintf("conflict %s: %v", j.rel, err))
+							mu.Unlock()
+							continue
+						}
+						if info, err := os.Stat(filepath.Join(dataDir, filepath.FromSlash(j.rel))); err == nil {
+							mergedEntry.ModNano = info.ModTime().UnixNano()
+						}
+						mu.Lock()
+						nextManifest.Files[j.rel] = mergedEntry
+						if didMerge {
+							report.Merged++
+						} else if mergedEntry.SHA256 == j.loc.SHA256 {
+							report.Uploaded++
+						} else {
+							report.Downloaded++
+						}
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -406,7 +516,7 @@ func SyncWorkspace(dataDir string, cfg Config) (models.WorkspaceSyncReport, erro
 	return report, nil
 }
 
-func scanLocalWorkspace(dataDir string, includePDFs bool) (map[string]FileEntry, error) {
+func scanLocalWorkspace(dataDir string, includePDFs bool, prevFiles map[string]FileEntry) (map[string]FileEntry, error) {
 	result := map[string]FileEntry{}
 	roots := []string{"projects", "library"}
 
@@ -415,12 +525,12 @@ func scanLocalWorkspace(dataDir string, includePDFs bool) (map[string]FileEntry,
 		if _, err := os.Stat(absRoot); os.IsNotExist(err) {
 			continue
 		}
-		err := filepath.Walk(absRoot, func(p string, info os.FileInfo, err error) error {
+		err := filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
-			name := info.Name()
-			if info.IsDir() {
+			name := d.Name()
+			if d.IsDir() {
 				if strings.HasPrefix(name, ".") {
 					return filepath.SkipDir
 				}
@@ -441,7 +551,22 @@ func scanLocalWorkspace(dataDir string, includePDFs bool) (map[string]FileEntry,
 			if kind == "pdf" && !includePDFs {
 				return nil
 			}
-			entry, err := hashFile(p, kind)
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			modNano := info.ModTime().UnixNano()
+			modRFC := info.ModTime().UTC().Format(time.RFC3339)
+			// Fast path: reuse cached SHA-256 when file size and mtime match previous sync state.
+			if prev, exists := prevFiles[rel]; exists && prev.SHA256 != "" && prev.Size == info.Size() {
+				if (prev.ModNano != 0 && prev.ModNano == modNano) || (prev.ModNano == 0 && prev.UpdatedAt == modRFC) {
+					prev.ModNano = modNano
+					prev.Kind = kind
+					result[rel] = prev
+					return nil
+				}
+			}
+			entry, err := hashFileStream(p, info, kind)
 			if err != nil {
 				return nil
 			}
@@ -471,20 +596,22 @@ func classifyPath(rel string) (string, bool) {
 	}
 }
 
-func hashFile(absPath, kind string) (FileEntry, error) {
-	data, err := os.ReadFile(absPath)
+func hashFileStream(absPath string, info os.FileInfo, kind string) (FileEntry, error) {
+	f, err := os.Open(absPath)
 	if err != nil {
 		return FileEntry{}, err
 	}
-	info, err := os.Stat(absPath)
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
 	if err != nil {
 		return FileEntry{}, err
 	}
-	sum := sha256.Sum256(data)
 	return FileEntry{
-		SHA256:    hex.EncodeToString(sum[:]),
-		Size:      int64(len(data)),
+		SHA256:    hex.EncodeToString(h.Sum(nil)),
+		Size:      n,
 		UpdatedAt: info.ModTime().UTC().Format(time.RFC3339),
+		ModNano:   info.ModTime().UnixNano(),
 		Kind:      kind,
 	}, nil
 }

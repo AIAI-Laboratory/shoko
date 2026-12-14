@@ -40,6 +40,7 @@ import { useConfirm } from './ConfirmProvider';
 
 interface Props {
   bundle: ProjectBundle;
+  libraryPapers?: LibraryPaper[];
   zoteroStatus: ZoteroStatus | null;
   rqFilter: string;
   onClearRQFilter: () => void;
@@ -59,6 +60,7 @@ const ROLE_STYLES: Record<string, { label: string; dot: string }> = {
 
 export const LiteratureTab: React.FC<Props> = ({
   bundle,
+  libraryPapers,
   zoteroStatus,
   rqFilter,
   onClearRQFilter,
@@ -183,6 +185,10 @@ export const LiteratureTab: React.FC<Props> = ({
 
   const openLibraryPicker = async () => {
     setShowLibPicker(true);
+    if (libraryPapers && libraryPapers.length > 0) {
+      setLibPapers(libraryPapers);
+      return;
+    }
     try {
       const idx = await GetLibraryIndex();
       setLibPapers((idx?.papers as unknown as LibraryPaper[]) || []);
@@ -190,6 +196,34 @@ export const LiteratureTab: React.FC<Props> = ({
       setLibPapers([]);
     }
   };
+
+  const linkedPaperKeys = React.useMemo(() => {
+    const ids = new Set<string>();
+    const cites = new Set<string>();
+    for (const l of literature) {
+      if (l.libraryPaperId) ids.add(l.libraryPaperId);
+      if (l.citeKey) cites.add(l.citeKey);
+    }
+    return { ids, cites };
+  }, [literature]);
+
+  const filteredLibPickerPapers = React.useMemo(() => {
+    if (!showLibPicker) return [];
+    const q = libQuery.trim().toLowerCase();
+    const out: LibraryPaper[] = [];
+    for (const p of libPapers) {
+      if (
+        !q ||
+        p.title.toLowerCase().includes(q) ||
+        p.authors.toLowerCase().includes(q) ||
+        p.citeKey.toLowerCase().includes(q)
+      ) {
+        out.push(p);
+        if (out.length >= 60) break;
+      }
+    }
+    return out;
+  }, [showLibPicker, libPapers, libQuery]);
 
   const attachFromShokoLibrary = (lp: LibraryPaper) => {
     setShowLibPicker(false);
@@ -593,20 +627,10 @@ export const LiteratureTab: React.FC<Props> = ({
               </div>
             </div>
             <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 px-5">
-              {libPapers
-                .filter((p) => {
-                  if (!libQuery.trim()) return true;
-                  const q = libQuery.toLowerCase();
-                  return (
-                    p.title.toLowerCase().includes(q) ||
-                    p.authors.toLowerCase().includes(q) ||
-                    p.citeKey.toLowerCase().includes(q)
-                  );
-                })
-                .map((lp) => {
-                  const already = literature.some(
-                    (l) => l.libraryPaperId === lp.id || l.citeKey === lp.citeKey
-                  );
+              {filteredLibPickerPapers.map((lp) => {
+                  const already =
+                    linkedPaperKeys.ids.has(lp.id) ||
+                    (!!lp.citeKey && linkedPaperKeys.cites.has(lp.citeKey));
                   return (
                     <div key={lp.id} className="py-3 flex items-start justify-between gap-3">
                       <div className="space-y-0.5 min-w-0">
@@ -630,6 +654,11 @@ export const LiteratureTab: React.FC<Props> = ({
                     </div>
                   );
                 })}
+              {filteredLibPickerPapers.length === 60 && (
+                <div className="py-2 text-center text-[11px] text-zinc-400">
+                  Showing first 60 matches — refine your search to narrow results.
+                </div>
+              )}
               {libPapers.length === 0 && (
                 <div className="py-10 text-center text-xs text-zinc-400">
                   Shoko Library đang trống. Mở mục <strong>Library</strong> trên Sidebar để thêm paper từ arXiv, DOI, PDF hoặc Zotero.

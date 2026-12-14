@@ -20,6 +20,10 @@ var (
 	nonAlphaRegex = regexp.MustCompile(`[^a-zA-Z0-9]+`)
 	yearOnlyRegex = regexp.MustCompile(`\b(19|20)\d{2}\b`)
 	htmlTagRegex  = regexp.MustCompile(`<[^>]+>`)
+	citeStopWords = map[string]bool{
+		"a": true, "an": true, "the": true, "on": true, "of": true,
+		"for": true, "in": true, "with": true, "via": true, "towards": true, "toward": true,
+	}
 )
 
 func GenerateCiteKey(authors, year, title string) string {
@@ -38,10 +42,9 @@ func GenerateCiteKey(authors, year, title string) string {
 		}
 	}
 	word := ""
-	stop := map[string]bool{"a": true, "an": true, "the": true, "on": true, "of": true, "for": true, "in": true, "with": true, "via": true, "towards": true, "toward": true}
 	for _, w := range strings.Fields(title) {
 		clean := strings.ToLower(nonAlphaRegex.ReplaceAllString(w, ""))
-		if len(clean) >= 3 && !stop[clean] {
+		if len(clean) >= 3 && !citeStopWords[clean] {
 			word = clean
 			break
 		}
@@ -87,7 +90,28 @@ type arxivFeed struct {
 }
 
 func fetchArxiv(arxivID string, client *http.Client) (models.LibraryPaper, []byte, error) {
-	apiURL := fmt.Sprintf("https://export.arxiv.org/api/query?id_list=%s", url.QueryEscape(arxivID))
+	// Fetch metadata and PDF concurrently (~2x faster).
+	pdfCh := make(chan []byte, 1)
+	go func() {
+		var pdfBytes []byte
+		pdfReq, err := http.NewRequest("GET", "https://arxiv.org/pdf/"+arxivID+".pdf", nil)
+		if err == nil {
+			pdfReq.Header.Set("User-Agent", "ShokoResearchApp/1.0")
+			if pdfResp, err := client.Do(pdfReq); err == nil {
+				defer pdfResp.Body.Close()
+				if pdfResp.StatusCode == http.StatusOK {
+					if data, err := io.ReadAll(io.LimitReader(pdfResp.Body, 100<<20)); err == nil && len(data) > 4 && string(data[:4]) == "%PDF" {
+						pdfBytes = data
+					}
+				} else {
+					_, _ = io.Copy(io.Discard, pdfResp.Body)
+				}
+			}
+		}
+		pdfCh <- pdfBytes
+	}()
+
+	apiURL := "https://export.arxiv.org/api/query?id_list=" + url.QueryEscape(arxivID)
 	req, err := http.NewRequest("GET", apiURL, nil)
 	if err != nil {
 		return models.LibraryPaper{}, nil, err
@@ -114,7 +138,7 @@ func fetchArxiv(arxivID string, client *http.Client) (models.LibraryPaper, []byt
 		return models.LibraryPaper{}, nil, fmt.Errorf("arXiv ID %s not found", arxivID)
 	}
 
-	var authorList []string
+	authorList := make([]string, 0, len(entry.Authors))
 	for _, a := range entry.Authors {
 		if n := strings.TrimSpace(a.Name); n != "" {
 			authorList = append(authorList, n)
@@ -137,22 +161,7 @@ func fetchArxiv(arxivID string, client *http.Client) (models.LibraryPaper, []byt
 	p.CiteKey = GenerateCiteKey(p.Authors, p.Year, p.Title)
 	p.BibTeX = FormatBibTeX(p)
 
-	// Download arXiv PDF automatically
-	var pdfBytes []byte
-	pdfReq, err := http.NewRequest("GET", fmt.Sprintf("https://arxiv.org/pdf/%s.pdf", arxivID), nil)
-	if err == nil {
-		pdfReq.Header.Set("User-Agent", "ShokoResearchApp/1.0")
-		if pdfResp, err := client.Do(pdfReq); err == nil {
-			defer pdfResp.Body.Close()
-			if pdfResp.StatusCode == http.StatusOK {
-				if data, err := io.ReadAll(pdfResp.Body); err == nil && len(data) > 4 && string(data[:4]) == "%PDF" {
-					pdfBytes = data
-				}
-			}
-		}
-	}
-
-	return p, pdfBytes, nil
+	return p, <-pdfCh, nil
 }
 
 type crossrefResp struct {
@@ -177,7 +186,29 @@ type crossrefResp struct {
 }
 
 func fetchDOI(doi string, client *http.Client) (models.LibraryPaper, []byte, error) {
-	apiURL := fmt.Sprintf("https://api.crossref.org/works/%s", url.PathEscape(doi))
+	// Fetch official BibTeX via doi.org concurrently with Crossref metadata.
+	bibCh := make(chan string, 1)
+	go func() {
+		var out string
+		bibReq, err := http.NewRequest("GET", "https://doi.org/"+doi, nil)
+		if err == nil {
+			bibReq.Header.Set("Accept", "application/x-bibtex")
+			bibReq.Header.Set("User-Agent", "ShokoResearchApp/1.0")
+			if bibResp, err := client.Do(bibReq); err == nil {
+				defer bibResp.Body.Close()
+				if bibResp.StatusCode == http.StatusOK {
+					if rawBib, err := io.ReadAll(io.LimitReader(bibResp.Body, 1<<20)); err == nil && strings.Contains(string(rawBib), "@") {
+						out = strings.TrimSpace(string(rawBib))
+					}
+				} else {
+					_, _ = io.Copy(io.Discard, bibResp.Body)
+				}
+			}
+		}
+		bibCh <- out
+	}()
+
+	apiURL := "https://api.crossref.org/works/" + url.PathEscape(doi)
 	req, err := http.NewRequest("GET", apiURL, nil)
 	if err != nil {
 		return models.LibraryPaper{}, nil, err
@@ -189,6 +220,7 @@ func fetchDOI(doi string, client *http.Client) (models.LibraryPaper, []byte, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
 		return models.LibraryPaper{}, nil, fmt.Errorf("DOI %s not found (HTTP %d)", doi, resp.StatusCode)
 	}
 
@@ -206,7 +238,7 @@ func fetchDOI(doi string, client *http.Client) (models.LibraryPaper, []byte, err
 	if len(msg.ContainerTitle) > 0 {
 		venue = collapseSpace(msg.ContainerTitle[0])
 	}
-	var authors []string
+	authors := make([]string, 0, len(msg.Author))
 	for _, a := range msg.Author {
 		n := strings.TrimSpace(a.Name)
 		if n == "" {
@@ -244,20 +276,7 @@ func fetchDOI(doi string, client *http.Client) (models.LibraryPaper, []byte, err
 	}
 	p.CiteKey = GenerateCiteKey(p.Authors, p.Year, p.Title)
 
-	// Try official BibTeX via doi.org content negotiation
-	bibReq, err := http.NewRequest("GET", "https://doi.org/"+doi, nil)
-	if err == nil {
-		bibReq.Header.Set("Accept", "application/x-bibtex")
-		bibReq.Header.Set("User-Agent", "ShokoResearchApp/1.0")
-		if bibResp, err := client.Do(bibReq); err == nil {
-			defer bibResp.Body.Close()
-			if bibResp.StatusCode == http.StatusOK {
-				if rawBib, err := io.ReadAll(bibResp.Body); err == nil && strings.Contains(string(rawBib), "@") {
-					p.BibTeX = strings.TrimSpace(string(rawBib))
-				}
-			}
-		}
-	}
+	p.BibTeX = <-bibCh
 	if p.BibTeX == "" {
 		p.BibTeX = FormatBibTeX(p)
 	}
@@ -449,15 +468,21 @@ func FormatBibTeX(p models.LibraryPaper) string {
 	if citeKey == "" {
 		citeKey = GenerateCiteKey(p.Authors, p.Year, p.Title)
 	}
-	if strings.TrimSpace(p.BibTeX) != "" {
-		// Ensure citekey in stored BibTeX stays synced with p.CiteKey
-		return bibEntryHeaderRegex.ReplaceAllStringFunc(strings.TrimSpace(p.BibTeX), func(hdr string) string {
-			m := bibEntryHeaderRegex.FindStringSubmatch(hdr)
-			if len(m) > 1 {
-				return fmt.Sprintf("@%s{%s,", m[1], citeKey)
-			}
-			return hdr
-		})
+	if trimmedBib := strings.TrimSpace(p.BibTeX); trimmedBib != "" {
+		// Ensure citekey in stored BibTeX stays synced with p.CiteKey (single-pass regex).
+		if loc := bibEntryHeaderRegex.FindStringSubmatchIndex(trimmedBib); loc != nil && len(loc) >= 6 {
+			var sb strings.Builder
+			sb.Grow(len(trimmedBib) + len(citeKey))
+			sb.WriteString(trimmedBib[:loc[0]])
+			sb.WriteByte('@')
+			sb.WriteString(trimmedBib[loc[2]:loc[3]])
+			sb.WriteByte('{')
+			sb.WriteString(citeKey)
+			sb.WriteByte(',')
+			sb.WriteString(trimmedBib[loc[1]:])
+			return sb.String()
+		}
+		return trimmedBib
 	}
 
 	entryType := p.ItemType
@@ -469,7 +494,7 @@ func FormatBibTeX(p models.LibraryPaper) string {
 	bibAuthors := p.Authors
 	if strings.Contains(p.Authors, ",") && !strings.Contains(p.Authors, " and ") {
 		chunks := strings.Split(p.Authors, ",")
-		var trimmed []string
+		trimmed := make([]string, 0, len(chunks))
 		for _, c := range chunks {
 			c = strings.TrimSpace(c)
 			if c != "" && !strings.EqualFold(c, "et al.") {
@@ -480,32 +505,49 @@ func FormatBibTeX(p models.LibraryPaper) string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("@%s{%s,\n", entryType, citeKey))
-	sb.WriteString(fmt.Sprintf("  title = {%s},\n", p.Title))
+	sb.Grow(128 + len(p.Title) + len(bibAuthors) + len(p.Venue))
+	sb.WriteByte('@')
+	sb.WriteString(entryType)
+	sb.WriteByte('{')
+	sb.WriteString(citeKey)
+	sb.WriteString(",\n  title = {")
+	sb.WriteString(p.Title)
+	sb.WriteString("},\n")
 	if bibAuthors != "" {
-		sb.WriteString(fmt.Sprintf("  author = {%s},\n", bibAuthors))
+		sb.WriteString("  author = {")
+		sb.WriteString(bibAuthors)
+		sb.WriteString("},\n")
 	}
 	if p.Year != "" {
-		sb.WriteString(fmt.Sprintf("  year = {%s},\n", p.Year))
+		sb.WriteString("  year = {")
+		sb.WriteString(p.Year)
+		sb.WriteString("},\n")
 	}
 	if p.Venue != "" {
-		field := "journal"
 		if entryType == "inproceedings" {
-			field = "booktitle"
+			sb.WriteString("  booktitle = {")
+		} else {
+			sb.WriteString("  journal = {")
 		}
-		sb.WriteString(fmt.Sprintf("  %s = {%s},\n", field, p.Venue))
+		sb.WriteString(p.Venue)
+		sb.WriteString("},\n")
 	}
 	if p.ArxivID != "" {
-		sb.WriteString(fmt.Sprintf("  eprint = {%s},\n", p.ArxivID))
-		sb.WriteString("  archivePrefix = {arXiv},\n")
+		sb.WriteString("  eprint = {")
+		sb.WriteString(p.ArxivID)
+		sb.WriteString("},\n  archivePrefix = {arXiv},\n")
 	}
 	if p.DOI != "" {
-		sb.WriteString(fmt.Sprintf("  doi = {%s},\n", p.DOI))
+		sb.WriteString("  doi = {")
+		sb.WriteString(p.DOI)
+		sb.WriteString("},\n")
 	}
 	if p.URL != "" {
-		sb.WriteString(fmt.Sprintf("  url = {%s},\n", p.URL))
+		sb.WriteString("  url = {")
+		sb.WriteString(p.URL)
+		sb.WriteString("},\n")
 	}
-	sb.WriteString("}")
+	sb.WriteByte('}')
 	return sb.String()
 }
 

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"Shoko/internal/models"
@@ -20,12 +21,26 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+var sharedZoteroHTTPClient = func() *http.Client {
+	transport := http.DefaultTransport
+	if dt, ok := transport.(*http.Transport); ok {
+		t := dt.Clone()
+		t.MaxIdleConns = 32
+		t.MaxIdleConnsPerHost = 16
+		transport = t
+	}
+	return &http.Client{Timeout: 2500 * time.Millisecond, Transport: transport}
+}()
+
 // Reader connects to Zotero via the official Local HTTP API (http://localhost:23119/api)
 // when Zotero is running, and automatically falls back to a safe read-only SQLite snapshot.
 type Reader struct {
 	apiURL string
 	dbPath string
 	client *http.Client
+
+	apiMu       sync.RWMutex
+	apiFailedAt time.Time
 }
 
 func NewReader(apiURL, dbPath string) *Reader {
@@ -36,8 +51,27 @@ func NewReader(apiURL, dbPath string) *Reader {
 	return &Reader{
 		apiURL: apiURL,
 		dbPath: dbPath,
-		client: &http.Client{Timeout: 2500 * time.Millisecond},
+		client: sharedZoteroHTTPClient,
 	}
+}
+
+func (r *Reader) isAPIMarkedDown() bool {
+	r.apiMu.RLock()
+	failedAt := r.apiFailedAt
+	r.apiMu.RUnlock()
+	return !failedAt.IsZero() && time.Since(failedAt) < 15*time.Second
+}
+
+func (r *Reader) markAPIDown() {
+	r.apiMu.Lock()
+	r.apiFailedAt = time.Now()
+	r.apiMu.Unlock()
+}
+
+func (r *Reader) markAPIUp() {
+	r.apiMu.Lock()
+	r.apiFailedAt = time.Time{}
+	r.apiMu.Unlock()
 }
 
 // --- Public API (Local API first, SQLite snapshot fallback) ---
@@ -72,10 +106,57 @@ func (r *Reader) GetPaperDetails(zoteroKey string) (models.ZoteroPaperDetails, e
 	if strings.TrimSpace(zoteroKey) == "" {
 		return models.ZoteroPaperDetails{Annotations: []models.PaperNote{}}, fmt.Errorf("empty zotero key")
 	}
-	if details, err := r.getPaperDetailsAPI(zoteroKey); err == nil {
-		return details, nil
+	if !r.isAPIMarkedDown() {
+		if details, err := r.getPaperDetailsAPI(zoteroKey); err == nil {
+			r.markAPIUp()
+			return details, nil
+		}
+		r.markAPIDown()
 	}
 	return r.getPaperDetailsSQLite(zoteroKey)
+}
+
+// GetPaperDetailsBatch resolves PDF attachment keys & annotations for many Zotero keys concurrently.
+func (r *Reader) GetPaperDetailsBatch(keys []string) map[string]models.ZoteroPaperDetails {
+	out := make(map[string]models.ZoteroPaperDetails, len(keys))
+	if len(keys) == 0 {
+		return out
+	}
+	// Probe once to avoid spamming localhost if Zotero is closed.
+	if d, err := r.GetPaperDetails(keys[0]); err == nil {
+		out[keys[0]] = d
+	}
+	if len(keys) == 1 {
+		return out
+	}
+
+	workers := 6
+	if len(keys)-1 < workers {
+		workers = len(keys) - 1
+	}
+	ch := make(chan string, len(keys)-1)
+	for _, k := range keys[1:] {
+		ch <- k
+	}
+	close(ch)
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for k := range ch {
+				if d, err := r.GetPaperDetails(k); err == nil {
+					mu.Lock()
+					out[k] = d
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 // ResolveLocalPDFPath locates the PDF file inside ~/Zotero/storage/<pdfAttachKey>/ if present on disk.
@@ -116,7 +197,7 @@ func (r *Reader) FetchPDFBytesViaAPI(pdfAttachKey string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 150<<20))
 	if err != nil {
 		return nil, err
 	}
@@ -546,111 +627,166 @@ func (r *Reader) ListAllItems() ([]models.ZoteroEntry, error) {
 	return r.searchItemsSQLite("", "", 10000)
 }
 
+func parseAPIItemsPage(raw []apiItem, start int) []models.ZoteroEntry {
+	out := make([]models.ZoteroEntry, 0, len(raw))
+	for idx, it := range raw {
+		d := it.Data
+		if d.ItemType == "attachment" || d.ItemType == "note" || d.ItemType == "annotation" {
+			continue
+		}
+		if strings.TrimSpace(d.Title) == "" {
+			continue
+		}
+		venue := firstNonEmpty(d.PublicationTitle, d.ProceedingsTitle, d.ConferenceName, d.BookTitle)
+		year := extractYear(d.Date)
+
+		authors := make([]string, 0, len(d.Creators))
+		firstLast := ""
+		for _, c := range d.Creators {
+			name := strings.TrimSpace(c.Name)
+			if name == "" {
+				name = strings.TrimSpace(strings.TrimSpace(c.FirstName) + " " + strings.TrimSpace(c.LastName))
+			}
+			if name != "" {
+				authors = append(authors, name)
+			}
+			if firstLast == "" {
+				if strings.TrimSpace(c.LastName) != "" {
+					firstLast = strings.TrimSpace(c.LastName)
+				} else if name != "" {
+					parts := strings.Fields(name)
+					firstLast = parts[len(parts)-1]
+				}
+			}
+		}
+		authorsStr := strings.Join(authors, ", ")
+		if len(authors) > 4 {
+			authorsStr = strings.Join(authors[:3], ", ") + ", et al."
+		}
+
+		tags := make([]string, 0, len(d.Tags))
+		for _, t := range d.Tags {
+			if t.Tag != "" {
+				tags = append(tags, t.Tag)
+			}
+		}
+		sort.Strings(tags)
+
+		key := it.Key
+		if key == "" {
+			key = d.Key
+		}
+		out = append(out, models.ZoteroEntry{
+			ItemID:         start + idx + 1,
+			Key:            key,
+			ItemType:       d.ItemType,
+			Title:          d.Title,
+			Authors:        authorsStr,
+			Year:           year,
+			Venue:          venue,
+			Publisher:      d.Publisher,
+			Volume:         d.Volume,
+			Pages:          d.Pages,
+			Abstract:       d.AbstractNote,
+			DOI:            d.DOI,
+			URL:            d.URL,
+			CiteKey:        resolveCiteKey(d.Extra, firstLast, year, d.Title, key),
+			ZoteroURI:      "zotero://select/library/items/" + key,
+			Tags:           tags,
+			CollectionIDs:  []int{},
+			CollectionKeys: d.Collections,
+		})
+	}
+	return out
+}
+
+func (r *Reader) fetchAPIItemsPage(start, pageSize int) ([]apiItem, int, error) {
+	params := url.Values{}
+	params.Set("limit", strconv.Itoa(pageSize))
+	params.Set("start", strconv.Itoa(start))
+	params.Set("sort", "dateModified")
+	params.Set("direction", "desc")
+
+	resp, err := r.apiGet("/users/0/items/top?" + params.Encode())
+	if err != nil {
+		return nil, 0, err
+	}
+	totalResults, _ := strconv.Atoi(resp.Header.Get("Total-Results"))
+	var raw []apiItem
+	decErr := json.NewDecoder(resp.Body).Decode(&raw)
+	resp.Body.Close()
+	if decErr != nil {
+		return nil, totalResults, decErr
+	}
+	return raw, totalResults, nil
+}
+
 func (r *Reader) listAllItemsAPI() ([]models.ZoteroEntry, error) {
 	const pageSize = 100
-	var all []models.ZoteroEntry
-	for start := 0; start < 10000; start += pageSize {
-		params := url.Values{}
-		params.Set("limit", strconv.Itoa(pageSize))
-		params.Set("start", strconv.Itoa(start))
-		params.Set("sort", "dateModified")
-		params.Set("direction", "desc")
+	firstRaw, totalResults, err := r.fetchAPIItemsPage(0, pageSize)
+	if err != nil {
+		return nil, err
+	}
+	if len(firstRaw) == 0 {
+		return []models.ZoteroEntry{}, nil
+	}
+	if len(firstRaw) < pageSize {
+		return parseAPIItemsPage(firstRaw, 0), nil
+	}
 
-		resp, err := r.apiGet("/users/0/items/top?" + params.Encode())
-		if err != nil {
-			if start == 0 {
-				return nil, err
-			}
-			break
+	// If Total-Results is provided by Zotero Local API, fetch remaining pages concurrently!
+	if totalResults > pageSize {
+		if totalResults > 10000 {
+			totalResults = 10000
 		}
-		var raw []apiItem
-		decErr := json.NewDecoder(resp.Body).Decode(&raw)
-		resp.Body.Close()
-		if decErr != nil {
-			if start == 0 {
-				return nil, decErr
-			}
-			break
-		}
-		if len(raw) == 0 {
-			break
-		}
+		numPages := (totalResults + pageSize - 1) / pageSize
+		pages := make([][]models.ZoteroEntry, numPages)
+		pages[0] = parseAPIItemsPage(firstRaw, 0)
 
-		for idx, it := range raw {
-			d := it.Data
-			if d.ItemType == "attachment" || d.ItemType == "note" || d.ItemType == "annotation" {
-				continue
-			}
-			if strings.TrimSpace(d.Title) == "" {
-				continue
-			}
-			venue := firstNonEmpty(d.PublicationTitle, d.ProceedingsTitle, d.ConferenceName, d.BookTitle)
-			year := extractYear(d.Date)
+		workers := 6
+		if numPages-1 < workers {
+			workers = numPages - 1
+		}
+		pageCh := make(chan int, numPages-1)
+		for p := 1; p < numPages; p++ {
+			pageCh <- p
+		}
+		close(pageCh)
 
-			var authors []string
-			firstLast := ""
-			for _, c := range d.Creators {
-				name := strings.TrimSpace(c.Name)
-				if name == "" {
-					name = strings.TrimSpace(strings.TrimSpace(c.FirstName) + " " + strings.TrimSpace(c.LastName))
-				}
-				if name != "" {
-					authors = append(authors, name)
-				}
-				if firstLast == "" {
-					if strings.TrimSpace(c.LastName) != "" {
-						firstLast = strings.TrimSpace(c.LastName)
-					} else if name != "" {
-						parts := strings.Fields(name)
-						firstLast = parts[len(parts)-1]
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for p := range pageCh {
+					start := p * pageSize
+					raw, _, err := r.fetchAPIItemsPage(start, pageSize)
+					if err == nil && len(raw) > 0 {
+						pages[p] = parseAPIItemsPage(raw, start)
 					}
 				}
-			}
-			authorsStr := strings.Join(authors, ", ")
-			if len(authors) > 4 {
-				authorsStr = strings.Join(authors[:3], ", ") + ", et al."
-			}
-
-			tags := make([]string, 0, len(d.Tags))
-			for _, t := range d.Tags {
-				if t.Tag != "" {
-					tags = append(tags, t.Tag)
-				}
-			}
-			sort.Strings(tags)
-
-			key := it.Key
-			if key == "" {
-				key = d.Key
-			}
-			all = append(all, models.ZoteroEntry{
-				ItemID:         start + idx + 1,
-				Key:            key,
-				ItemType:       d.ItemType,
-				Title:          d.Title,
-				Authors:        authorsStr,
-				Year:           year,
-				Venue:          venue,
-				Publisher:      d.Publisher,
-				Volume:         d.Volume,
-				Pages:          d.Pages,
-				Abstract:       d.AbstractNote,
-				DOI:            d.DOI,
-				URL:            d.URL,
-				CiteKey:        resolveCiteKey(d.Extra, firstLast, year, d.Title, key),
-				ZoteroURI:      fmt.Sprintf("zotero://select/library/items/%s", key),
-				Tags:           tags,
-				CollectionIDs:  []int{},
-				CollectionKeys: d.Collections,
-			})
+			}()
 		}
+		wg.Wait()
 
+		all := make([]models.ZoteroEntry, 0, totalResults)
+		for _, pg := range pages {
+			all = append(all, pg...)
+		}
+		return all, nil
+	}
+
+	// Fallback: sequential pagination when Total-Results header is absent.
+	all := parseAPIItemsPage(firstRaw, 0)
+	for start := pageSize; start < 10000; start += pageSize {
+		raw, _, err := r.fetchAPIItemsPage(start, pageSize)
+		if err != nil || len(raw) == 0 {
+			break
+		}
+		all = append(all, parseAPIItemsPage(raw, start)...)
 		if len(raw) < pageSize {
 			break
 		}
-	}
-	if all == nil {
-		all = []models.ZoteroEntry{}
 	}
 	return all, nil
 }
@@ -664,41 +800,95 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// --- Read-Only SQLite Snapshot Fallback ---
+// --- Read-Only SQLite Snapshot Fallback (mtime/size cached across calls) ---
+
+type cachedSQLiteSnapshot struct {
+	mu         sync.Mutex
+	dbModNano  int64
+	dbSize     int64
+	walModNano int64
+	walSize    int64
+	tmpDir     string
+	db         *sql.DB
+}
+
+var (
+	sqliteSnapshotsMu sync.Mutex
+	sqliteSnapshots   = make(map[string]*cachedSQLiteSnapshot)
+)
+
+func getSnapshotEntry(dbPath string) *cachedSQLiteSnapshot {
+	sqliteSnapshotsMu.Lock()
+	defer sqliteSnapshotsMu.Unlock()
+	entry, ok := sqliteSnapshots[dbPath]
+	if !ok {
+		entry = &cachedSQLiteSnapshot{}
+		sqliteSnapshots[dbPath] = entry
+	}
+	return entry
+}
 
 func (r *Reader) withSnapshotDB(fn func(db *sql.DB) error) error {
 	if r.dbPath == "" {
 		return fmt.Errorf("Zotero Local API (%s) unreachable and no SQLite path configured", r.apiURL)
 	}
-	if _, err := os.Stat(r.dbPath); err != nil {
+	dbInfo, err := os.Stat(r.dbPath)
+	if err != nil {
 		return fmt.Errorf("Zotero Local API (%s) unreachable and zotero.sqlite not found at %s", r.apiURL, r.dbPath)
 	}
-
-	tmpDir, err := os.MkdirTemp("", "researchhub-zotero-*")
-	if err != nil {
-		return fmt.Errorf("create temp snapshot dir: %w", err)
+	var walModNano, walSize int64
+	if walInfo, err := os.Stat(r.dbPath + "-wal"); err == nil {
+		walModNano = walInfo.ModTime().UnixNano()
+		walSize = walInfo.Size()
 	}
-	defer os.RemoveAll(tmpDir)
 
-	dstDB := filepath.Join(tmpDir, "zotero.sqlite")
-	if err := copyFile(r.dbPath, dstDB); err != nil {
-		return fmt.Errorf("snapshot zotero.sqlite: %w", err)
-	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		srcSidecar := r.dbPath + suffix
-		if _, err := os.Stat(srcSidecar); err == nil {
-			_ = copyFile(srcSidecar, dstDB+suffix)
+	entry := getSnapshotEntry(r.dbPath)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+
+	if entry.db == nil ||
+		entry.dbModNano != dbInfo.ModTime().UnixNano() ||
+		entry.dbSize != dbInfo.Size() ||
+		entry.walModNano != walModNano ||
+		entry.walSize != walSize {
+		// Refresh snapshot copy only when zotero.sqlite or -wal changed on disk.
+		tmpDir, err := os.MkdirTemp("", "shoko-zotero-*")
+		if err != nil {
+			return fmt.Errorf("create temp snapshot dir: %w", err)
 		}
+		dstDB := filepath.Join(tmpDir, "zotero.sqlite")
+		if err := copyFile(r.dbPath, dstDB); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			return fmt.Errorf("snapshot zotero.sqlite: %w", err)
+		}
+		for _, suffix := range []string{"-wal", "-shm"} {
+			srcSidecar := r.dbPath + suffix
+			if _, err := os.Stat(srcSidecar); err == nil {
+				_ = copyFile(srcSidecar, dstDB+suffix)
+			}
+		}
+		dsn := fmt.Sprintf("file:%s?mode=ro&_busy_timeout=2000", filepath.ToSlash(dstDB))
+		db, err := sql.Open("sqlite", dsn)
+		if err != nil {
+			_ = os.RemoveAll(tmpDir)
+			return fmt.Errorf("open zotero snapshot: %w", err)
+		}
+		// Replace previous snapshot cleanly.
+		if entry.db != nil {
+			_ = entry.db.Close()
+		}
+		if entry.tmpDir != "" {
+			_ = os.RemoveAll(entry.tmpDir)
+		}
+		entry.db = db
+		entry.tmpDir = tmpDir
+		entry.dbModNano = dbInfo.ModTime().UnixNano()
+		entry.dbSize = dbInfo.Size()
+		entry.walModNano = walModNano
+		entry.walSize = walSize
 	}
 
-	dsn := fmt.Sprintf("file:%s?mode=ro&_busy_timeout=2000", filepath.ToSlash(dstDB))
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return fmt.Errorf("open zotero snapshot: %w", err)
-	}
-	defer db.Close()
-
-	return fn(db)
+	return fn(entry.db)
 }
 
 func copyFile(src, dst string) error {
@@ -976,6 +1166,10 @@ func (r *Reader) searchItemsSQLite(query string, collectionKey string, limit int
 var yearRegex = regexp.MustCompile(`\b(19|20)\d{2}\b`)
 var citeKeyLineRegex = regexp.MustCompile(`(?im)^Citation Key:\s*([^\s]+)`)
 var nonAlphaNumRegex = regexp.MustCompile(`[^a-zA-Z0-9]+`)
+var zoteroStopWords = map[string]bool{
+	"a": true, "an": true, "the": true, "on": true, "of": true,
+	"for": true, "in": true, "towards": true, "toward": true,
+}
 
 func extractYear(raw string) string {
 	return yearRegex.FindString(raw)
@@ -992,10 +1186,9 @@ func resolveCiteKey(extra, firstAuthorLast, year, title, zoteroKey string) strin
 		authorPart = "paper"
 	}
 	wordPart := ""
-	stopWords := map[string]bool{"a": true, "an": true, "the": true, "on": true, "of": true, "for": true, "in": true, "towards": true, "toward": true}
 	for _, w := range strings.Fields(title) {
 		clean := strings.ToLower(nonAlphaNumRegex.ReplaceAllString(w, ""))
-		if len(clean) >= 3 && !stopWords[clean] {
+		if len(clean) >= 3 && !zoteroStopWords[clean] {
 			wordPart = clean
 			break
 		}

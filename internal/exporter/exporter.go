@@ -155,15 +155,16 @@ func formatNumber(v float64) string {
 	return strconv.FormatFloat(v, 'f', 2, 64)
 }
 
+var latexEscaper = strings.NewReplacer(
+	`\`, `\textbackslash{}`,
+	`_`, `\_`,
+	`%`, `\%`,
+	`&`, `\&`,
+	`#`, `\#`,
+)
+
 func escapeLatex(s string) string {
-	replacer := strings.NewReplacer(
-		`\`, `\textbackslash{}`,
-		`_`, `\_`,
-		`%`, `\%`,
-		`&`, `\&`,
-		`#`, `\#`,
-	)
-	return replacer.Replace(s)
+	return latexEscaper.Replace(s)
 }
 
 // ExportLaTeX generates a publication-ready booktabs LaTeX table ready to paste into Overleaf.

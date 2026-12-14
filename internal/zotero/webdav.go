@@ -46,13 +46,24 @@ func candidateBaseURLs(raw string) []string {
 	return []string{base + "/zotero", base}
 }
 
+var sharedWebDAVClient = func() *http.Client {
+	transport := http.DefaultTransport
+	if dt, ok := transport.(*http.Transport); ok {
+		t := dt.Clone()
+		t.MaxIdleConns = 32
+		t.MaxIdleConnsPerHost = 16
+		transport = t
+	}
+	return &http.Client{Timeout: 45 * time.Second, Transport: transport}
+}()
+
 // VerifyWebDAV checks that the WebDAV server is reachable and accepts the credentials.
 func VerifyWebDAV(cfg WebDAVConfig) (string, error) {
 	bases := candidateBaseURLs(cfg.URL)
 	if len(bases) == 0 {
 		return "", fmt.Errorf("WebDAV URL is empty")
 	}
-	client := &http.Client{Timeout: 12 * time.Second}
+	client := &http.Client{Timeout: 12 * time.Second, Transport: sharedWebDAVClient.Transport}
 
 	var lastErr error
 	for _, base := range bases {
@@ -70,6 +81,7 @@ func VerifyWebDAV(cfg WebDAVConfig) (string, error) {
 			lastErr = err
 			continue
 		}
+		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 
 		// 200 OK or 207 Multi-Status indicates a valid WebDAV collection
@@ -93,7 +105,7 @@ func FetchPDFFromWebDAV(cfg WebDAVConfig, attachKey string) ([]byte, error) {
 	if !cfg.Enabled() || strings.TrimSpace(attachKey) == "" {
 		return nil, fmt.Errorf("webdav not configured or empty attachment key")
 	}
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := sharedWebDAVClient
 	bases := candidateBaseURLs(cfg.URL)
 
 	var lastErr error
@@ -135,7 +147,10 @@ func webdavGet(client *http.Client, targetURL, user, pass string) ([]byte, int, 
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, resp.StatusCode, nil
 	}

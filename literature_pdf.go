@@ -36,10 +36,8 @@ func (a *App) resolveLiteraturePDF(paper models.LibraryPaper, lit models.Literat
 
 	link, _ := url.Parse(source)
 	if link != nil && (link.Scheme == "http" || link.Scheme == "https") && link.Host != "" && link.User == nil {
-		if data := downloadLiteraturePDF(link); data != nil {
-			if updated, err := a.lib.AttachPDFBytes(paper.ID, data); err == nil {
-				return updated
-			}
+		if updated, ok := a.streamLiteraturePDF(paper.ID, link); ok {
+			return updated
 		}
 	}
 
@@ -79,20 +77,29 @@ func localPDFSource(source string) string {
 	return filename
 }
 
-func downloadLiteraturePDF(link *url.URL) []byte {
+var sharedPDFHTTPClient = &http.Client{Timeout: 12 * time.Second}
+
+func (a *App) streamLiteraturePDF(paperID string, link *url.URL) (models.LibraryPaper, bool) {
 	const maxPDF = 128 << 20
-	client := http.Client{Timeout: 12 * time.Second}
-	resp, err := client.Get(link.String())
+	resp, err := sharedPDFHTTPClient.Get(link.String())
 	if err != nil {
-		return nil
+		return models.LibraryPaper{}, false
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxPDF {
-		return nil
+		return models.LibraryPaper{}, false
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPDF+1))
-	if err != nil || len(data) > maxPDF || !bytes.HasPrefix(data, []byte("%PDF-")) {
-		return nil
+	var header [5]byte
+	if _, err := io.ReadFull(resp.Body, header[:]); err != nil || !bytes.Equal(header[:], []byte("%PDF-")) {
+		return models.LibraryPaper{}, false
 	}
-	return data
+	reader := io.MultiReader(bytes.NewReader(header[:]), io.LimitReader(resp.Body, maxPDF-int64(len(header))))
+	updated, err := a.lib.AttachPDFStream(paperID, reader)
+	if err != nil {
+		return models.LibraryPaper{}, false
+	}
+	return updated, true
 }

@@ -77,10 +77,18 @@ import { DatasetsTab } from './components/DatasetsTab';
 import { ExperimentsTab } from './components/ExperimentsTab';
 import { MatrixTab } from './components/MatrixTab';
 import { DraftsTab } from './components/DraftsTab';
-import { LibraryView } from './components/LibraryView';
-import { LatexDashboard } from './components/LatexDashboard';
-import { LatexWorkspace } from './components/LatexWorkspace';
-import { SettingsModal } from './components/SettingsModal';
+const LibraryView = React.lazy(() =>
+  import('./components/LibraryView').then((m) => ({ default: m.LibraryView }))
+);
+const LatexDashboard = React.lazy(() =>
+  import('./components/LatexDashboard').then((m) => ({ default: m.LatexDashboard }))
+);
+const LatexWorkspace = React.lazy(() =>
+  import('./components/LatexWorkspace').then((m) => ({ default: m.LatexWorkspace }))
+);
+const SettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
 import { useAppUpdates } from './hooks/useAppUpdates';
 import { isMacOS, shortcutModifier } from './utils/platform';
 import { backdropMouseDown, useEscapeDismiss } from './hooks/useEscapeDismiss';
@@ -153,13 +161,15 @@ export default function App() {
 
   const categories = config.categories || [];
 
-  const notify = (msg: string) => {
+  const toastTimerRef = React.useRef<number | null>(null);
+  const notify = React.useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 2200);
-  };
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 2200);
+  }, []);
 
   const libraryRequest = React.useRef(0);
-  const refreshLibrary = async () => {
+  const refreshLibrary = React.useCallback(async () => {
     const request = ++libraryRequest.current;
     try {
       const idx = (await GetLibraryIndex()) as unknown as LibraryIndex;
@@ -172,7 +182,7 @@ export default function App() {
       if (request !== libraryRequest.current) return;
       setLibraryIndex({ folders: [], papers: [] });
     }
-  };
+  }, []);
 
   const handleSyncAllZotero = async () => {
     if (syncingZoteroAll) return;
@@ -257,22 +267,20 @@ export default function App() {
     notify('Document deleted');
   };
 
-  const handleOpenPaperTab = (paperId: string) => {
+  const handleOpenPaperTab = React.useCallback((paperId: string) => {
     setOpenLibTabIds((prev) => (prev.includes(paperId) ? prev : [...prev, paperId]));
     setActiveLibTab(paperId);
-  };
+  }, []);
 
-  const handleClosePaperTab = (paperId: string) => {
+  const handleClosePaperTab = React.useCallback((paperId?: string) => {
+    if (!paperId) return;
     setOpenLibTabIds((prev) => {
       const idx = prev.indexOf(paperId);
       const next = prev.filter((id) => id !== paperId);
-      if (activeLibTab === paperId) {
-        const fallback = next[Math.max(0, idx - 1)] || '__library__';
-        setActiveLibTab(fallback);
-      }
+      setActiveLibTab((cur) => (cur === paperId ? next[Math.max(0, idx - 1)] || '__library__' : cur));
       return next;
     });
-  };
+  }, []);
 
   const { childrenByParent, folderCounts, pdfCount } = React.useMemo(() => {
     const childrenByParent = new Map<string, LibraryFolder[]>();
@@ -658,9 +666,7 @@ export default function App() {
     });
     if (!ok) return;
     const affected = projects.filter((p) => p.categoryId === cat.id);
-    for (const p of affected) {
-      await SaveProject({ ...p, categoryId: '' } as any);
-    }
+    await Promise.all(affected.map((p) => SaveProject({ ...p, categoryId: '' } as any)));
     await saveCategories(categories.filter((c) => c.id !== cat.id));
     await refreshProjects();
     notify('Category deleted');
@@ -1390,27 +1396,34 @@ export default function App() {
                     {tagFilterQuery ? 'No matching tags' : 'No tags yet'}
                   </span>
                 ) : (
-                  allLibraryTags.map(([tag, count]) => {
-                    const active = selectedLibTag === tag;
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        onClick={() => {
-                          setSelectedLibTag(active ? '' : tag);
-                          setActiveLibTab('__library__');
-                        }}
-                        title={`${tag} (${count})`}
-                        className={`px-1.5 py-0.5 rounded text-[11px] leading-tight transition cursor-pointer truncate max-w-full ${
-                          active
-                            ? 'bg-blue-600 text-white font-medium'
-                            : 'bg-zinc-200/80 text-zinc-700 hover:bg-zinc-300/80'
-                        }`}
-                      >
-                        {tag}
-                      </button>
-                    );
-                  })
+                  <>
+                    {allLibraryTags.slice(0, 120).map(([tag, count]) => {
+                      const active = selectedLibTag === tag;
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => {
+                            setSelectedLibTag(active ? '' : tag);
+                            setActiveLibTab('__library__');
+                          }}
+                          title={`${tag} (${count})`}
+                          className={`px-1.5 py-0.5 rounded text-[11px] leading-tight transition cursor-pointer truncate max-w-full ${
+                            active
+                              ? 'bg-blue-600 text-white font-medium'
+                              : 'bg-zinc-200/80 text-zinc-700 hover:bg-zinc-300/80'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                    {allLibraryTags.length > 120 && (
+                      <span className="text-[10px] text-zinc-400 px-1 py-0.5">
+                        +{allLibraryTags.length - 120} more (filter to narrow)
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
               <div className="px-2 pb-2 pt-0.5">
@@ -1721,39 +1734,43 @@ export default function App() {
         {/* Workspace Body */}
         {workspaceMode === 'latex' ? (
           <div className="flex-1 min-h-0 overflow-hidden">
-            {activeLatexDoc ? (
-              <LatexWorkspace
-                doc={activeLatexDoc}
-                libraryPapers={libraryIndex.papers}
-                engineName={latexEngine}
-                historyTrigger={historyTrigger}
-                onNotify={notify}
-              />
-            ) : (
-              <LatexDashboard
-                docs={latexDocs}
-                projects={projects}
-                onOpenDoc={(id) => setSelectedLatexDocId(id)}
-                onNewDoc={(presetSlug) => openNewLatexModal(presetSlug)}
-                onReloadDocs={() => refreshLatex()}
-                onNotify={notify}
-              />
-            )}
+            <React.Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-zinc-400">Loading LaTeX Studio...</div>}>
+              {activeLatexDoc ? (
+                <LatexWorkspace
+                  doc={activeLatexDoc}
+                  libraryPapers={libraryIndex.papers}
+                  engineName={latexEngine}
+                  historyTrigger={historyTrigger}
+                  onNotify={notify}
+                />
+              ) : (
+                <LatexDashboard
+                  docs={latexDocs}
+                  projects={projects}
+                  onOpenDoc={(id) => setSelectedLatexDocId(id)}
+                  onNewDoc={(presetSlug) => openNewLatexModal(presetSlug)}
+                  onReloadDocs={() => refreshLatex()}
+                  onNotify={notify}
+                />
+              )}
+            </React.Suspense>
           </div>
         ) : workspaceMode === 'library' ? (
           <div className="flex-1 min-h-0 overflow-hidden">
-            <LibraryView
-              index={libraryIndex}
-              selectedFolder={selectedLibFolder}
-              selectedTag={selectedLibTag}
-              activeTabId={activeLibTab}
-              openTabIds={openLibTabIds}
-              zoteroStatus={zoteroStatus}
-              onOpenPaperTab={handleOpenPaperTab}
-              onClosePaperTab={handleClosePaperTab}
-              onNotify={notify}
-              onReloadLibrary={refreshLibrary}
-            />
+            <React.Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-zinc-400">Loading Library...</div>}>
+              <LibraryView
+                index={libraryIndex}
+                selectedFolder={selectedLibFolder}
+                selectedTag={selectedLibTag}
+                activeTabId={activeLibTab}
+                openTabIds={openLibTabIds}
+                zoteroStatus={zoteroStatus}
+                onOpenPaperTab={handleOpenPaperTab}
+                onClosePaperTab={handleClosePaperTab}
+                onNotify={notify}
+                onReloadLibrary={refreshLibrary}
+              />
+            </React.Suspense>
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto px-8 py-6 select-text">
@@ -1783,6 +1800,7 @@ export default function App() {
                 {activeTab === 'literature' && (
                   <LiteratureTab
                     bundle={bundle}
+                    libraryPapers={libraryIndex.papers}
                     zoteroStatus={zoteroStatus}
                     rqFilter={rqFilter}
                     onClearRQFilter={() => setRqFilter('')}
@@ -2025,14 +2043,16 @@ export default function App() {
       )}
 
       {showSettings && (
-        <SettingsModal
-          updates={updates}
-          config={config}
-          zoteroStatus={zoteroStatus}
-          onSaveConfig={handleSaveConfig}
-          onReloadLibrary={refreshLibrary}
-          onClose={() => setShowSettings(false)}
-        />
+        <React.Suspense fallback={null}>
+          <SettingsModal
+            updates={updates}
+            config={config}
+            zoteroStatus={zoteroStatus}
+            onSaveConfig={handleSaveConfig}
+            onReloadLibrary={refreshLibrary}
+            onClose={() => setShowSettings(false)}
+          />
+        </React.Suspense>
       )}
     </div>
   );

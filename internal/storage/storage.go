@@ -6,8 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"Shoko/internal/models"
@@ -15,9 +18,29 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var slugNonAlphaRegex = regexp.MustCompile(`[^a-z0-9]+`)
+
+type cachedEntry[T any] struct {
+	info os.FileInfo
+	val  T
+}
+
 type Store struct {
+	mu         sync.RWMutex
 	configPath string
 	config     models.AppConfig
+
+	projectCache map[string]cachedEntry[models.Project]
+	rqsCache     map[string]cachedEntry[[]models.ResearchQuestion]
+	litCache     map[string]cachedEntry[[]models.LiteratureItem]
+	baseCache    map[string]cachedEntry[[]models.Baseline]
+	draftCache   map[string]cachedEntry[[]models.Draft]
+	expCache     map[string]cachedEntry[models.Experiment]
+}
+
+func sameFileInfo(prev, cur os.FileInfo) bool {
+	return prev != nil && cur != nil && os.SameFile(prev, cur) &&
+		cur.Size() == prev.Size() && cur.ModTime().Equal(prev.ModTime())
 }
 
 func DefaultDataDir() string {
@@ -65,6 +88,12 @@ func NewStore(dataDir string) (*Store, error) {
 			ZoteroDBPath: DefaultZoteroDBPath(),
 			Categories:   []models.Category{},
 		},
+		projectCache: make(map[string]cachedEntry[models.Project]),
+		rqsCache:     make(map[string]cachedEntry[[]models.ResearchQuestion]),
+		litCache:     make(map[string]cachedEntry[[]models.LiteratureItem]),
+		baseCache:    make(map[string]cachedEntry[[]models.Baseline]),
+		draftCache:   make(map[string]cachedEntry[[]models.Draft]),
+		expCache:     make(map[string]cachedEntry[models.Experiment]),
 	}
 
 	if data, err := os.ReadFile(s.configPath); err == nil {
@@ -117,7 +146,18 @@ func (s *Store) SaveConfig(cfg models.AppConfig) error {
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "projects"), 0o755); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	dataDirChanged := s.config.DataDir != cfg.DataDir
 	s.config = cfg
+	if dataDirChanged {
+		s.projectCache = make(map[string]cachedEntry[models.Project])
+		s.rqsCache = make(map[string]cachedEntry[[]models.ResearchQuestion])
+		s.litCache = make(map[string]cachedEntry[[]models.LiteratureItem])
+		s.baseCache = make(map[string]cachedEntry[[]models.Baseline])
+		s.draftCache = make(map[string]cachedEntry[[]models.Draft])
+		s.expCache = make(map[string]cachedEntry[models.Experiment])
+	}
+	s.mu.Unlock()
 	return writeYAML(s.configPath, cfg)
 }
 
@@ -131,8 +171,7 @@ func (s *Store) projectDir(slug string) string {
 
 func Slugify(title string) string {
 	s := strings.ToLower(strings.TrimSpace(title))
-	reg := regexp.MustCompile(`[^a-z0-9]+`)
-	s = reg.ReplaceAllString(s, "-")
+	s = slugNonAlphaRegex.ReplaceAllString(s, "-")
 	s = strings.Trim(s, "-")
 	if s == "" {
 		s = fmt.Sprintf("project-%d", time.Now().Unix())
@@ -173,6 +212,72 @@ func readYAML(path string, out any) error {
 
 // --- Projects ---
 
+func cloneProject(p models.Project) models.Project {
+	p.Datasets = slices.Clone(p.Datasets)
+	p.Metrics = slices.Clone(p.Metrics)
+	p.QuickNotes = slices.Clone(p.QuickNotes)
+	p.Deadlines = slices.Clone(p.Deadlines)
+	return p
+}
+
+func cloneExperiment(e models.Experiment) models.Experiment {
+	e.RQIDs = slices.Clone(e.RQIDs)
+	if e.Hyperparams != nil {
+		hp := make(map[string]string, len(e.Hyperparams))
+		for k, v := range e.Hyperparams {
+			hp[k] = v
+		}
+		e.Hyperparams = hp
+	}
+	if e.Metrics != nil {
+		m := make(map[string]float64, len(e.Metrics))
+		for k, v := range e.Metrics {
+			m[k] = v
+		}
+		e.Metrics = m
+	}
+	return e
+}
+
+func (s *Store) loadProject(slug string) (models.Project, error) {
+	pPath := filepath.Join(s.projectDir(slug), "project.yaml")
+	info, err := os.Stat(pPath)
+	if err != nil {
+		return models.Project{}, err
+	}
+	s.mu.RLock()
+	if c, ok := s.projectCache[slug]; ok && sameFileInfo(c.info, info) {
+		p := cloneProject(c.val)
+		s.mu.RUnlock()
+		return p, nil
+	}
+	s.mu.RUnlock()
+
+	var p models.Project
+	if err := readYAML(pPath, &p); err != nil {
+		return p, err
+	}
+	if p.Slug == "" {
+		p.Slug = slug
+	}
+	if p.Datasets == nil {
+		p.Datasets = []models.Dataset{}
+	}
+	if p.Metrics == nil {
+		p.Metrics = []models.MetricDef{}
+	}
+	if p.QuickNotes == nil {
+		p.QuickNotes = []models.QuickNote{}
+	}
+	if p.Deadlines == nil {
+		p.Deadlines = []models.DeadlineItem{}
+	}
+	s.mu.Lock()
+	s.projectCache[slug] = cachedEntry[models.Project]{info: info, val: cloneProject(p)}
+	s.mu.Unlock()
+	return p, nil
+}
+
 func (s *Store) ListProjects() ([]models.Project, error) {
 	entries, err := os.ReadDir(s.projectsDir())
 	if err != nil {
@@ -182,24 +287,14 @@ func (s *Store) ListProjects() ([]models.Project, error) {
 		return nil, err
 	}
 
-	projects := []models.Project{}
+	projects := make([]models.Project, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		pPath := filepath.Join(s.projectsDir(), entry.Name(), "project.yaml")
-		var p models.Project
-		if err := readYAML(pPath, &p); err != nil {
+		p, err := s.loadProject(entry.Name())
+		if err != nil {
 			continue
-		}
-		if p.Slug == "" {
-			p.Slug = entry.Name()
-		}
-		if p.Datasets == nil {
-			p.Datasets = []models.Dataset{}
-		}
-		if p.Metrics == nil {
-			p.Metrics = []models.MetricDef{}
 		}
 		projects = append(projects, p)
 	}
@@ -273,8 +368,14 @@ func (s *Store) SaveProject(p models.Project) (models.Project, error) {
 	if p.Metrics == nil {
 		p.Metrics = []models.MetricDef{}
 	}
-	if err := writeYAML(filepath.Join(s.projectDir(p.Slug), "project.yaml"), p); err != nil {
+	pPath := filepath.Join(s.projectDir(p.Slug), "project.yaml")
+	if err := writeYAML(pPath, p); err != nil {
 		return p, err
+	}
+	if info, err := os.Stat(pPath); err == nil {
+		s.mu.Lock()
+		s.projectCache[p.Slug] = cachedEntry[models.Project]{info: info, val: cloneProject(p)}
+		s.mu.Unlock()
 	}
 	return p, nil
 }
@@ -283,60 +384,173 @@ func (s *Store) DeleteProject(slug string) error {
 	if !ValidProjectSlug(slug) {
 		return fmt.Errorf("invalid project slug")
 	}
-	return os.RemoveAll(s.projectDir(slug))
+	err := os.RemoveAll(s.projectDir(slug))
+	s.mu.Lock()
+	delete(s.projectCache, slug)
+	delete(s.rqsCache, slug)
+	delete(s.litCache, slug)
+	delete(s.baseCache, slug)
+	delete(s.draftCache, slug)
+	prefix := slug + "/"
+	for k := range s.expCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.expCache, k)
+		}
+	}
+	s.mu.Unlock()
+	return err
 }
 
 func (s *Store) touchProject(slug string) {
-	pPath := filepath.Join(s.projectDir(slug), "project.yaml")
-	var p models.Project
-	if err := readYAML(pPath, &p); err == nil {
-		p.UpdatedAt = nowISO()
-		_ = writeYAML(pPath, p)
+	p, err := s.loadProject(slug)
+	if err != nil {
+		return
 	}
+	p.UpdatedAt = nowISO()
+	pPath := filepath.Join(s.projectDir(slug), "project.yaml")
+	if err := writeYAML(pPath, p); err == nil {
+		if info, err := os.Stat(pPath); err == nil {
+			s.mu.Lock()
+			s.projectCache[slug] = cachedEntry[models.Project]{info: info, val: cloneProject(p)}
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *Store) loadRQs(slug string) []models.ResearchQuestion {
+	path := filepath.Join(s.projectDir(slug), "rqs.yaml")
+	info, err := os.Stat(path)
+	if err != nil {
+		return []models.ResearchQuestion{}
+	}
+	s.mu.RLock()
+	if c, ok := s.rqsCache[slug]; ok && sameFileInfo(c.info, info) {
+		out := slices.Clone(c.val)
+		s.mu.RUnlock()
+		return out
+	}
+	s.mu.RUnlock()
+
+	var rqs []models.ResearchQuestion
+	_ = readYAML(path, &rqs)
+	if rqs == nil {
+		rqs = []models.ResearchQuestion{}
+	}
+	s.mu.Lock()
+	s.rqsCache[slug] = cachedEntry[[]models.ResearchQuestion]{info: info, val: slices.Clone(rqs)}
+	s.mu.Unlock()
+	return rqs
+}
+
+func (s *Store) LoadLiterature(slug string) ([]models.LiteratureItem, error) {
+	path := filepath.Join(s.projectDir(slug), "literature.yaml")
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []models.LiteratureItem{}, nil
+		}
+		return nil, err
+	}
+	s.mu.RLock()
+	if c, ok := s.litCache[slug]; ok && sameFileInfo(c.info, info) {
+		out := slices.Clone(c.val)
+		s.mu.RUnlock()
+		return out, nil
+	}
+	s.mu.RUnlock()
+
+	var lit []models.LiteratureItem
+	if err := readYAML(path, &lit); err != nil {
+		return []models.LiteratureItem{}, err
+	}
+	if lit == nil {
+		lit = []models.LiteratureItem{}
+	}
+	s.mu.Lock()
+	s.litCache[slug] = cachedEntry[[]models.LiteratureItem]{info: info, val: slices.Clone(lit)}
+	s.mu.Unlock()
+	return lit, nil
+}
+
+func (s *Store) loadBaselines(slug string) []models.Baseline {
+	path := filepath.Join(s.projectDir(slug), "baselines.yaml")
+	info, err := os.Stat(path)
+	if err != nil {
+		return []models.Baseline{}
+	}
+	s.mu.RLock()
+	if c, ok := s.baseCache[slug]; ok && sameFileInfo(c.info, info) {
+		out := slices.Clone(c.val)
+		s.mu.RUnlock()
+		return out
+	}
+	s.mu.RUnlock()
+
+	var baselines []models.Baseline
+	_ = readYAML(path, &baselines)
+	if baselines == nil {
+		baselines = []models.Baseline{}
+	}
+	s.mu.Lock()
+	s.baseCache[slug] = cachedEntry[[]models.Baseline]{info: info, val: slices.Clone(baselines)}
+	s.mu.Unlock()
+	return baselines
+}
+
+func (s *Store) loadDrafts(slug string) []models.Draft {
+	path := filepath.Join(s.projectDir(slug), "drafts.yaml")
+	info, err := os.Stat(path)
+	if err != nil {
+		return []models.Draft{}
+	}
+	s.mu.RLock()
+	if c, ok := s.draftCache[slug]; ok && sameFileInfo(c.info, info) {
+		out := slices.Clone(c.val)
+		s.mu.RUnlock()
+		return out
+	}
+	s.mu.RUnlock()
+
+	var drafts []models.Draft
+	_ = readYAML(path, &drafts)
+	if drafts == nil {
+		drafts = []models.Draft{}
+	}
+	s.mu.Lock()
+	s.draftCache[slug] = cachedEntry[[]models.Draft]{info: info, val: slices.Clone(drafts)}
+	s.mu.Unlock()
+	return drafts
+}
+
+// LoadMatrixData loads only the fields needed to compute or export the comparison matrix.
+func (s *Store) LoadMatrixData(slug string) (models.Project, []models.Baseline, []models.Experiment, error) {
+	proj, err := s.loadProject(slug)
+	if err != nil {
+		return proj, nil, nil, fmt.Errorf("read project: %w", err)
+	}
+	baselines := s.loadBaselines(slug)
+	exps, err := s.ListExperiments(slug)
+	if err != nil {
+		return proj, baselines, nil, err
+	}
+	return proj, baselines, exps, nil
 }
 
 func (s *Store) LoadProjectBundle(slug string) (models.ProjectBundle, error) {
 	var bundle models.ProjectBundle
-	dir := s.projectDir(slug)
-
-	if err := readYAML(filepath.Join(dir, "project.yaml"), &bundle.Project); err != nil {
+	proj, err := s.loadProject(slug)
+	if err != nil {
 		return bundle, fmt.Errorf("read project: %w", err)
 	}
-	if bundle.Project.Slug == "" {
-		bundle.Project.Slug = slug
+	bundle.Project = proj
+	bundle.RQs = s.loadRQs(slug)
+	lit, _ := s.LoadLiterature(slug)
+	if lit == nil {
+		lit = []models.LiteratureItem{}
 	}
-	if bundle.Project.Datasets == nil {
-		bundle.Project.Datasets = []models.Dataset{}
-	}
-	if bundle.Project.Metrics == nil {
-		bundle.Project.Metrics = []models.MetricDef{}
-	}
-	if bundle.Project.QuickNotes == nil {
-		bundle.Project.QuickNotes = []models.QuickNote{}
-	}
-	if bundle.Project.Deadlines == nil {
-		bundle.Project.Deadlines = []models.DeadlineItem{}
-	}
-
-	_ = readYAML(filepath.Join(dir, "rqs.yaml"), &bundle.RQs)
-	if bundle.RQs == nil {
-		bundle.RQs = []models.ResearchQuestion{}
-	}
-
-	_ = readYAML(filepath.Join(dir, "literature.yaml"), &bundle.Literature)
-	if bundle.Literature == nil {
-		bundle.Literature = []models.LiteratureItem{}
-	}
-
-	_ = readYAML(filepath.Join(dir, "baselines.yaml"), &bundle.Baselines)
-	if bundle.Baselines == nil {
-		bundle.Baselines = []models.Baseline{}
-	}
-
-	_ = readYAML(filepath.Join(dir, "drafts.yaml"), &bundle.Drafts)
-	if bundle.Drafts == nil {
-		bundle.Drafts = []models.Draft{}
-	}
+	bundle.Literature = lit
+	bundle.Baselines = s.loadBaselines(slug)
+	bundle.Drafts = s.loadDrafts(slug)
 
 	exps, err := s.ListExperiments(slug)
 	if err != nil {
@@ -356,8 +570,14 @@ func (s *Store) SaveRQs(slug string, rqs []models.ResearchQuestion) error {
 	if rqs == nil {
 		rqs = []models.ResearchQuestion{}
 	}
-	if err := writeYAML(filepath.Join(s.projectDir(slug), "rqs.yaml"), rqs); err != nil {
+	path := filepath.Join(s.projectDir(slug), "rqs.yaml")
+	if err := writeYAML(path, rqs); err != nil {
 		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		s.mu.Lock()
+		s.rqsCache[slug] = cachedEntry[[]models.ResearchQuestion]{info: info, val: slices.Clone(rqs)}
+		s.mu.Unlock()
 	}
 	s.touchProject(slug)
 	return nil
@@ -367,8 +587,14 @@ func (s *Store) SaveLiterature(slug string, items []models.LiteratureItem) error
 	if items == nil {
 		items = []models.LiteratureItem{}
 	}
-	if err := writeYAML(filepath.Join(s.projectDir(slug), "literature.yaml"), items); err != nil {
+	path := filepath.Join(s.projectDir(slug), "literature.yaml")
+	if err := writeYAML(path, items); err != nil {
 		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		s.mu.Lock()
+		s.litCache[slug] = cachedEntry[[]models.LiteratureItem]{info: info, val: slices.Clone(items)}
+		s.mu.Unlock()
 	}
 	s.touchProject(slug)
 	return nil
@@ -378,8 +604,14 @@ func (s *Store) SaveBaselines(slug string, baselines []models.Baseline) error {
 	if baselines == nil {
 		baselines = []models.Baseline{}
 	}
-	if err := writeYAML(filepath.Join(s.projectDir(slug), "baselines.yaml"), baselines); err != nil {
+	path := filepath.Join(s.projectDir(slug), "baselines.yaml")
+	if err := writeYAML(path, baselines); err != nil {
 		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		s.mu.Lock()
+		s.baseCache[slug] = cachedEntry[[]models.Baseline]{info: info, val: slices.Clone(baselines)}
+		s.mu.Unlock()
 	}
 	s.touchProject(slug)
 	return nil
@@ -389,14 +621,48 @@ func (s *Store) SaveDrafts(slug string, drafts []models.Draft) error {
 	if drafts == nil {
 		drafts = []models.Draft{}
 	}
-	if err := writeYAML(filepath.Join(s.projectDir(slug), "drafts.yaml"), drafts); err != nil {
+	path := filepath.Join(s.projectDir(slug), "drafts.yaml")
+	if err := writeYAML(path, drafts); err != nil {
 		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		s.mu.Lock()
+		s.draftCache[slug] = cachedEntry[[]models.Draft]{info: info, val: slices.Clone(drafts)}
+		s.mu.Unlock()
 	}
 	s.touchProject(slug)
 	return nil
 }
 
 // --- Experiments (Markdown with YAML frontmatter) ---
+
+func (s *Store) loadExperimentCached(slug, expDir, name string) (models.Experiment, error) {
+	fullPath := filepath.Join(expDir, name)
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		return models.Experiment{}, err
+	}
+	cacheKey := slug + "/" + name
+	s.mu.RLock()
+	if c, ok := s.expCache[cacheKey]; ok && sameFileInfo(c.info, info) {
+		out := cloneExperiment(c.val)
+		s.mu.RUnlock()
+		return out, nil
+	}
+	s.mu.RUnlock()
+
+	exp, err := readExperimentMarkdown(fullPath)
+	if err != nil {
+		return exp, err
+	}
+	if exp.ID == "" {
+		exp.ID = strings.TrimSuffix(name, ".md")
+	}
+	s.mu.Lock()
+	s.expCache[cacheKey] = cachedEntry[models.Experiment]{info: info, val: cloneExperiment(exp)}
+	s.mu.Unlock()
+	return exp, nil
+}
 
 func (s *Store) ListExperiments(slug string) ([]models.Experiment, error) {
 	expDir := filepath.Join(s.projectDir(slug), "experiments")
@@ -408,17 +674,14 @@ func (s *Store) ListExperiments(slug string) ([]models.Experiment, error) {
 		return nil, err
 	}
 
-	exps := []models.Experiment{}
+	exps := make([]models.Experiment, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 			continue
 		}
-		exp, err := readExperimentMarkdown(filepath.Join(expDir, entry.Name()))
+		exp, err := s.loadExperimentCached(slug, expDir, entry.Name())
 		if err != nil {
 			continue
-		}
-		if exp.ID == "" {
-			exp.ID = strings.TrimSuffix(entry.Name(), ".md")
 		}
 		exps = append(exps, exp)
 	}
@@ -436,12 +699,24 @@ func (s *Store) SaveExperiment(slug string, exp models.Experiment) (models.Exper
 	}
 	now := nowISO()
 	if exp.ID == "" {
-		existing, _ := s.ListExperiments(slug)
-		exp.ID = fmt.Sprintf("exp-%03d", len(existing)+1)
-		// Avoid collisions
-		for i := len(existing) + 1; ; i++ {
+		// Find next exp-NNN via directory listing without reading/parsing any markdown files.
+		entries, _ := os.ReadDir(expDir)
+		existing := make(map[string]struct{}, len(entries))
+		mdCount := 0
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
+				existing[e.Name()] = struct{}{}
+				mdCount++
+				if numStr, ok := strings.CutPrefix(strings.TrimSuffix(e.Name(), ".md"), "exp-"); ok {
+					if n, err := strconv.Atoi(numStr); err == nil && n > mdCount {
+						mdCount = n
+					}
+				}
+			}
+		}
+		for i := mdCount + 1; ; i++ {
 			candidate := fmt.Sprintf("exp-%03d", i)
-			if _, err := os.Stat(filepath.Join(expDir, candidate+".md")); os.IsNotExist(err) {
+			if _, taken := existing[candidate+".md"]; !taken {
 				exp.ID = candidate
 				break
 			}
@@ -464,8 +739,14 @@ func (s *Store) SaveExperiment(slug string, exp models.Experiment) (models.Exper
 		exp.Metrics = map[string]float64{}
 	}
 
-	if err := writeExperimentMarkdown(filepath.Join(expDir, exp.ID+".md"), exp); err != nil {
+	expPath := filepath.Join(expDir, exp.ID+".md")
+	if err := writeExperimentMarkdown(expPath, exp); err != nil {
 		return exp, err
+	}
+	if info, err := os.Stat(expPath); err == nil {
+		s.mu.Lock()
+		s.expCache[slug+"/"+exp.ID+".md"] = cachedEntry[models.Experiment]{info: info, val: cloneExperiment(exp)}
+		s.mu.Unlock()
 	}
 	s.touchProject(slug)
 	return exp, nil
@@ -478,6 +759,9 @@ func (s *Store) DeleteExperiment(slug, expID string) error {
 	if err := os.Remove(filepath.Join(s.projectDir(slug), "experiments", expID+".md")); err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	s.mu.Lock()
+	delete(s.expCache, slug+"/"+expID+".md")
+	s.mu.Unlock()
 	s.touchProject(slug)
 	return nil
 }
@@ -499,31 +783,32 @@ func writeExperimentMarkdown(path string, exp models.Experiment) error {
 	return os.WriteFile(path, buf.Bytes(), 0o644)
 }
 
+var (
+	frontmatterPrefix = []byte("---\n")
+	frontmatterSep    = []byte("\n---\n")
+	frontmatterEnd    = []byte("\n---")
+)
+
 func readExperimentMarkdown(path string) (models.Experiment, error) {
 	var exp models.Experiment
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return exp, err
 	}
-	content := string(raw)
-	if strings.HasPrefix(content, "---\n") {
-		rest := content[4:]
-		idx := strings.Index(rest, "\n---\n")
-		if idx == -1 {
-			if strings.HasSuffix(rest, "\n---") {
-				idx = len(rest) - 4
-			}
+	if bytes.HasPrefix(raw, frontmatterPrefix) {
+		rest := raw[4:]
+		idx := bytes.Index(rest, frontmatterSep)
+		if idx == -1 && bytes.HasSuffix(rest, frontmatterEnd) {
+			idx = len(rest) - 4
 		}
 		if idx != -1 {
 			fm := rest[:idx]
-			body := ""
-			if idx+5 <= len(rest) {
-				body = strings.TrimSpace(rest[idx+5:])
-			}
-			if err := yaml.Unmarshal([]byte(fm), &exp); err != nil {
+			if err := yaml.Unmarshal(fm, &exp); err != nil {
 				return exp, err
 			}
-			exp.Notes = body
+			if idx+5 <= len(rest) {
+				exp.Notes = string(bytes.TrimSpace(rest[idx+5:]))
+			}
 		}
 	}
 	if exp.RQIDs == nil {

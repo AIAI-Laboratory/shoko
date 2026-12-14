@@ -35,24 +35,34 @@ export const LiteratureSynthesisView: React.FC<Props> = ({ bundle, onSelectPaper
   const [groupMode, setGroupMode] = useState<GroupMode>('rq');
   const [copiedMode, setCopiedMode] = useState<string>('');
 
-  // Collect all atomic notes across all papers (plus legacy evidenceQuote if present)
-  const allNotes: FlattenedNote[] = [];
-  for (const paper of literature) {
-    for (const note of paper.notes || []) {
-      allNotes.push({ paper, note });
+  // Collect all atomic notes across all papers (memoized + indexed by paperId for O(1) lookup)
+  const { allNotes, notesByPaperId } = React.useMemo(() => {
+    const list: FlattenedNote[] = [];
+    const byPaper = new Map<string, FlattenedNote[]>();
+    for (const paper of literature) {
+      const bucket: FlattenedNote[] = [];
+      for (const note of paper.notes || []) {
+        const entry = { paper, note };
+        list.push(entry);
+        bucket.push(entry);
+      }
+      if (paper.evidenceQuote && !(paper.notes || []).some((n) => n.content === paper.evidenceQuote)) {
+        const entry = {
+          paper,
+          note: {
+            id: `legacy-${paper.id}`,
+            kind: 'evidence',
+            content: paper.evidenceQuote,
+            rqIds: paper.rqIds,
+          },
+        };
+        list.push(entry);
+        bucket.push(entry);
+      }
+      byPaper.set(paper.id, bucket);
     }
-    if (paper.evidenceQuote && !(paper.notes || []).some((n) => n.content === paper.evidenceQuote)) {
-      allNotes.push({
-        paper,
-        note: {
-          id: `legacy-${paper.id}`,
-          kind: 'evidence',
-          content: paper.evidenceQuote,
-          rqIds: paper.rqIds,
-        },
-      });
-    }
-  }
+    return { allNotes: list, notesByPaperId: byPaper };
+  }, [literature]);
 
   const buildExportText = (format: 'markdown' | 'latex') => {
     const lines: string[] = [];
@@ -175,7 +185,7 @@ export const LiteratureSynthesisView: React.FC<Props> = ({ bundle, onSelectPaper
                   {/* Paper Takeaways Table */}
                   <div className="divide-y divide-zinc-200/80 border border-zinc-200 rounded-lg bg-white">
                     {rqPapers.map((p) => {
-                      const pNotes = allNotes.filter((x) => x.paper.id === p.id);
+                      const pNotes = notesByPaperId.get(p.id) || [];
                       return (
                         <div key={p.id} className="p-3.5 space-y-2">
                           <div className="flex items-baseline justify-between gap-3">

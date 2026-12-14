@@ -9,14 +9,30 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"Shoko/internal/models"
 )
 
+var (
+	engineCacheMu   sync.RWMutex
+	engineCacheName string
+	engineCacheBin  string
+	engineCacheAt   time.Time
+)
+
 // DetectEngine locates the best available LaTeX compiler
-// (Tectonic first, then latexmk/pdflatex/xelatex).
+// (Tectonic first, then latexmk/pdflatex/xelatex), caching the result for 60s.
 func DetectEngine() (string, string) {
+	engineCacheMu.RLock()
+	if !engineCacheAt.IsZero() && time.Since(engineCacheAt) < 60*time.Second {
+		name, bin := engineCacheName, engineCacheBin
+		engineCacheMu.RUnlock()
+		return name, bin
+	}
+	engineCacheMu.RUnlock()
+
 	candidates := []struct {
 		name  string
 		paths []string
@@ -26,20 +42,30 @@ func DetectEngine() (string, string) {
 		{"pdflatex", []string{"/Library/TeX/texbin/pdflatex", "/opt/homebrew/bin/pdflatex", "/usr/local/bin/pdflatex"}},
 		{"xelatex", []string{"/Library/TeX/texbin/xelatex", "/opt/homebrew/bin/xelatex", "/usr/local/bin/xelatex"}},
 	}
+	var foundName, foundBin string
 	for _, c := range candidates {
 		if p, err := exec.LookPath(c.name); err == nil && p != "" {
-			return c.name, p
+			foundName, foundBin = c.name, p
+			break
 		}
 		if runtime.GOOS != "darwin" {
 			continue
 		}
 		for _, p := range c.paths {
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return c.name, p
+				foundName, foundBin = c.name, p
+				break
 			}
 		}
+		if foundBin != "" {
+			break
+		}
 	}
-	return "", ""
+
+	engineCacheMu.Lock()
+	engineCacheName, engineCacheBin, engineCacheAt = foundName, foundBin, time.Now()
+	engineCacheMu.Unlock()
+	return foundName, foundBin
 }
 
 func configureCompiler(cmd *exec.Cmd, dir string, out *bytes.Buffer) {

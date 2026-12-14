@@ -62,11 +62,15 @@ func (a *App) ensureStore() {
 func (a *App) AssetMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/local-pdf/") && a.lib != nil {
-			a.lib.WrapAssetMiddleware(next).ServeHTTP(w, r)
+			a.lib.ServePDF(w, r)
+			return
+		}
+		if r.URL.Path == "/local-pdf-upload" && a.lib != nil {
+			a.lib.ServePDFUpload(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/local-latex/") && a.tex != nil {
-			a.tex.WrapAssetMiddleware(next).ServeHTTP(w, r)
+			a.tex.ServeLatex(w, r)
 			return
 		}
 		if next != nil {
@@ -235,28 +239,40 @@ func (a *App) DeleteExperiment(slug, expID string) error {
 // --- Comparison Matrix & Exports ---
 
 func (a *App) GetComparisonMatrix(slug string) (models.ComparisonMatrix, error) {
-	bundle, err := a.store.LoadProjectBundle(slug)
+	proj, baselines, exps, err := a.store.LoadMatrixData(slug)
 	if err != nil {
 		return models.ComparisonMatrix{}, err
 	}
-	return exporter.BuildComparisonMatrix(bundle), nil
+	return exporter.BuildComparisonMatrix(models.ProjectBundle{
+		Project:     proj,
+		Baselines:   baselines,
+		Experiments: exps,
+	}), nil
 }
 
 func (a *App) ExportMatrixLaTeX(slug string) (string, error) {
-	bundle, err := a.store.LoadProjectBundle(slug)
+	proj, baselines, exps, err := a.store.LoadMatrixData(slug)
 	if err != nil {
 		return "", err
 	}
-	matrix := exporter.BuildComparisonMatrix(bundle)
-	return exporter.ExportLaTeX(bundle.Project.Title, matrix), nil
+	matrix := exporter.BuildComparisonMatrix(models.ProjectBundle{
+		Project:     proj,
+		Baselines:   baselines,
+		Experiments: exps,
+	})
+	return exporter.ExportLaTeX(proj.Title, matrix), nil
 }
 
 func (a *App) ExportMatrixMarkdown(slug string) (string, error) {
-	bundle, err := a.store.LoadProjectBundle(slug)
+	proj, baselines, exps, err := a.store.LoadMatrixData(slug)
 	if err != nil {
 		return "", err
 	}
-	matrix := exporter.BuildComparisonMatrix(bundle)
+	matrix := exporter.BuildComparisonMatrix(models.ProjectBundle{
+		Project:     proj,
+		Baselines:   baselines,
+		Experiments: exps,
+	})
 	return exporter.ExportMarkdown(matrix), nil
 }
 
@@ -292,7 +308,7 @@ func (a *App) ImportZoteroCollection(slug, collectionKey, defaultRole string) (i
 	if defaultRole == "" {
 		defaultRole = "gap"
 	}
-	bundle, err := a.store.LoadProjectBundle(slug)
+	lit, err := a.store.LoadLiterature(slug)
 	if err != nil {
 		return 0, err
 	}
@@ -302,22 +318,33 @@ func (a *App) ImportZoteroCollection(slug, collectionKey, defaultRole string) (i
 		return 0, err
 	}
 
-	existing := make(map[string]bool)
-	for _, l := range bundle.Literature {
+	existing := make(map[string]bool, len(lit))
+	for _, l := range lit {
 		if l.ZoteroKey != "" {
 			existing[l.ZoteroKey] = true
 		}
 	}
 
-	now := time.Now().Format(time.RFC3339)
-	added := 0
-	var newlyAdded []models.LiteratureItem
+	var newEntries []models.ZoteroEntry
+	var newKeys []string
 	for _, e := range entries {
 		if existing[e.Key] {
 			continue
 		}
+		existing[e.Key] = true
+		newEntries = append(newEntries, e)
+		newKeys = append(newKeys, e.Key)
+	}
+	if len(newEntries) == 0 {
+		return 0, nil
+	}
+
+	detailsMap := reader.GetPaperDetailsBatch(newKeys)
+	now := time.Now().Format(time.RFC3339)
+	newlyAdded := make([]models.LiteratureItem, 0, len(newEntries))
+	for _, e := range newEntries {
 		item := models.LiteratureItem{
-			ID:        fmt.Sprintf("lit-%s", e.Key),
+			ID:        "lit-" + e.Key,
 			ZoteroKey: e.Key,
 			CiteKey:   e.CiteKey,
 			Title:     e.Title,
@@ -332,7 +359,7 @@ func (a *App) ImportZoteroCollection(slug, collectionKey, defaultRole string) (i
 			Notes:     []models.PaperNote{},
 			AddedAt:   now,
 		}
-		if details, err := reader.GetPaperDetails(e.Key); err == nil {
+		if details, ok := detailsMap[e.Key]; ok {
 			item.PDFAttachKey = details.PDFAttachKey
 			item.PDFURI = details.PDFURI
 			if len(details.Annotations) > 0 {
@@ -340,17 +367,13 @@ func (a *App) ImportZoteroCollection(slug, collectionKey, defaultRole string) (i
 			}
 		}
 		newlyAdded = append(newlyAdded, item)
-		existing[e.Key] = true
-		added++
 	}
 
-	if added > 0 {
-		updated := append(newlyAdded, bundle.Literature...)
-		if err := a.store.SaveLiterature(slug, updated); err != nil {
-			return 0, err
-		}
+	updated := append(newlyAdded, lit...)
+	if err := a.store.SaveLiterature(slug, updated); err != nil {
+		return 0, err
 	}
-	return added, nil
+	return len(newlyAdded), nil
 }
 
 // --- Global Paper Library & In-App PDF Annotator ---
@@ -657,7 +680,7 @@ func (a *App) SyncAllFromZotero() (models.ZoteroSyncReport, error) {
 		return report, err
 	}
 
-	// 3. Attach available PDFs & highlights concurrently (bounded 6 workers)
+	// 3. Attach available PDFs & highlights concurrently (bounded 6 workers) + single index commit
 	if len(needPDFIDs) > 0 {
 		type job struct {
 			paperID   string
@@ -669,6 +692,8 @@ func (a *App) SyncAllFromZotero() (models.ZoteroSyncReport, error) {
 		}
 		close(jobs)
 
+		wd := a.webdavConfig()
+		pdfUpdates := make(map[string]string)
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		workers := 6
@@ -684,35 +709,34 @@ func (a *App) SyncAllFromZotero() (models.ZoteroSyncReport, error) {
 					if err != nil || details.PDFAttachKey == "" {
 						continue
 					}
-					attached := false
+					var filename string
 					if localPDF := reader.ResolveLocalPDFPath(details.PDFAttachKey); localPDF != "" {
-						if _, err := a.lib.AttachPDFFromPath(j.paperID, localPDF); err == nil {
-							attached = true
+						if fn, err := a.lib.CopyPDFFile(j.paperID, localPDF); err == nil {
+							filename = fn
 						}
 					}
-					if !attached {
+					if filename == "" {
 						if pdfBytes, err := reader.FetchPDFBytesViaAPI(details.PDFAttachKey); err == nil && len(pdfBytes) > 0 {
-							if _, err := a.lib.AttachPDFBytes(j.paperID, pdfBytes); err == nil {
-								attached = true
+							if fn, err := a.lib.WritePDFBytes(j.paperID, pdfBytes); err == nil {
+								filename = fn
 							}
 						}
 					}
-					if !attached {
-						if wd := a.webdavConfig(); wd.Enabled() {
-							if pdfBytes, err := zotero.FetchPDFFromWebDAV(wd, details.PDFAttachKey); err == nil && len(pdfBytes) > 0 {
-								if _, err := a.lib.AttachPDFBytes(j.paperID, pdfBytes); err == nil {
-									attached = true
-								}
+					if filename == "" && wd.Enabled() {
+						if pdfBytes, err := zotero.FetchPDFFromWebDAV(wd, details.PDFAttachKey); err == nil && len(pdfBytes) > 0 {
+							if fn, err := a.lib.WritePDFBytes(j.paperID, pdfBytes); err == nil {
+								filename = fn
 							}
 						}
 					}
-					if attached {
+					if filename != "" {
 						mu.Lock()
+						pdfUpdates[j.paperID] = filename
 						report.PDFsAttached++
 						mu.Unlock()
 					}
 					if len(details.Annotations) > 0 {
-						var hl []models.LibraryHighlight
+						hl := make([]models.LibraryHighlight, 0, len(details.Annotations))
 						for _, ann := range details.Annotations {
 							pg, _ := strconv.Atoi(ann.Page)
 							if pg <= 0 {
@@ -734,6 +758,9 @@ func (a *App) SyncAllFromZotero() (models.ZoteroSyncReport, error) {
 			}()
 		}
 		wg.Wait()
+		if len(pdfUpdates) > 0 {
+			_ = a.lib.BatchAttachPDFs(pdfUpdates)
+		}
 	}
 
 	finalIdx, _ := a.lib.LoadIndex()
@@ -751,22 +778,24 @@ func (a *App) ImportZoteroToLibrary(collectionKey, targetFolderID string) (int, 
 	}
 
 	idx, _ := a.lib.LoadIndex()
-	existingZot := make(map[string]models.LibraryPaper)
+	existingZot := make(map[string]models.LibraryPaper, len(idx.Papers))
 	for _, p := range idx.Papers {
 		if p.ZoteroKey != "" {
 			existingZot[p.ZoteroKey] = p
 		}
 	}
 
-	added := 0
+	type pdfJob struct {
+		paperID   string
+		zoteroKey string
+		isNew     bool
+	}
+	var toUpsert []models.LibraryPaper
+	var jobs []pdfJob
 	for _, e := range entries {
 		if existing, ok := existingZot[e.Key]; ok {
-			// Backfill PDF from Local/API/WebDAV if the paper was previously imported without a PDF
 			if existing.PDFFile == "" {
-				updated := a.tryCopyZoteroPDFToPaper(existing, e.Key, "")
-				if updated.PDFFile != "" {
-					added++
-				}
+				jobs = append(jobs, pdfJob{paperID: existing.ID, zoteroKey: e.Key, isNew: false})
 			}
 			continue
 		}
@@ -774,7 +803,7 @@ func (a *App) ImportZoteroToLibrary(collectionKey, targetFolderID string) (int, 
 		if strings.Contains(strings.ToLower(e.ItemType), "conference") || strings.Contains(strings.ToLower(e.ItemType), "proceeding") {
 			normType = "inproceedings"
 		}
-		saved, err := a.lib.UpsertPaper(models.LibraryPaper{
+		toUpsert = append(toUpsert, models.LibraryPaper{
 			FolderID:  targetFolderID,
 			CiteKey:   e.CiteKey,
 			ItemType:  normType,
@@ -787,36 +816,98 @@ func (a *App) ImportZoteroToLibrary(collectionKey, targetFolderID string) (int, 
 			ZoteroKey: e.Key,
 			Tags:      e.Tags,
 		})
+	}
+
+	added := 0
+	if len(toUpsert) > 0 {
+		savedPapers, err := a.lib.BatchUpsertPapers(toUpsert)
 		if err != nil {
-			continue
+			return 0, err
 		}
+		added += len(savedPapers)
+		for _, sp := range savedPapers {
+			jobs = append(jobs, pdfJob{paperID: sp.ID, zoteroKey: sp.ZoteroKey, isNew: true})
+		}
+	}
 
-		// Copy PDF attachment (Local / Zotero API / WebDAV) + highlights into Shoko Library if available!
-		if details, err := reader.GetPaperDetails(e.Key); err == nil && details.PDFAttachKey != "" {
-			saved = a.tryCopyZoteroPDFToPaper(saved, e.Key, details.PDFAttachKey)
-			if len(details.Annotations) > 0 {
-				var hl []models.LibraryHighlight
-				for _, ann := range details.Annotations {
-					pg, _ := strconv.Atoi(ann.Page)
-					if pg <= 0 {
-						pg = 1
+	if len(jobs) > 0 {
+		wd := a.webdavConfig()
+		jobCh := make(chan pdfJob, len(jobs))
+		for _, j := range jobs {
+			jobCh <- j
+		}
+		close(jobCh)
+
+		pdfUpdates := make(map[string]string)
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		workers := 6
+		if len(jobs) < workers {
+			workers = len(jobs)
+		}
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for j := range jobCh {
+					details, err := reader.GetPaperDetails(j.zoteroKey)
+					if err != nil || details.PDFAttachKey == "" {
+						continue
 					}
-					hl = append(hl, models.LibraryHighlight{
-						ID:        ann.ID,
-						Page:      pg,
-						Text:      ann.Content,
-						Comment:   ann.Comment,
-						Color:     "yellow",
-						Kind:      "highlight",
-						CreatedAt: ann.CreatedAt,
-					})
+					var filename string
+					if localPDF := reader.ResolveLocalPDFPath(details.PDFAttachKey); localPDF != "" {
+						if fn, err := a.lib.CopyPDFFile(j.paperID, localPDF); err == nil {
+							filename = fn
+						}
+					}
+					if filename == "" {
+						if pdfBytes, err := reader.FetchPDFBytesViaAPI(details.PDFAttachKey); err == nil && len(pdfBytes) > 0 {
+							if fn, err := a.lib.WritePDFBytes(j.paperID, pdfBytes); err == nil {
+								filename = fn
+							}
+						}
+					}
+					if filename == "" && wd.Enabled() {
+						if pdfBytes, err := zotero.FetchPDFFromWebDAV(wd, details.PDFAttachKey); err == nil && len(pdfBytes) > 0 {
+							if fn, err := a.lib.WritePDFBytes(j.paperID, pdfBytes); err == nil {
+								filename = fn
+							}
+						}
+					}
+					if filename != "" {
+						mu.Lock()
+						pdfUpdates[j.paperID] = filename
+						if !j.isNew {
+							added++
+						}
+						mu.Unlock()
+					}
+					if j.isNew && len(details.Annotations) > 0 {
+						hl := make([]models.LibraryHighlight, 0, len(details.Annotations))
+						for _, ann := range details.Annotations {
+							pg, _ := strconv.Atoi(ann.Page)
+							if pg <= 0 {
+								pg = 1
+							}
+							hl = append(hl, models.LibraryHighlight{
+								ID:        ann.ID,
+								Page:      pg,
+								Text:      ann.Content,
+								Comment:   ann.Comment,
+								Color:     "yellow",
+								Kind:      "highlight",
+								CreatedAt: ann.CreatedAt,
+							})
+						}
+						_ = a.lib.SaveHighlights(j.paperID, hl)
+					}
 				}
-				_ = a.lib.SaveHighlights(saved.ID, hl)
-			}
+			}()
 		}
-
-		existingZot[e.Key] = saved
-		added++
+		wg.Wait()
+		if len(pdfUpdates) > 0 {
+			_ = a.lib.BatchAttachPDFs(pdfUpdates)
+		}
 	}
 	return added, nil
 }
@@ -824,25 +915,18 @@ func (a *App) ImportZoteroToLibrary(collectionKey, targetFolderID string) (int, 
 // LinkLibraryPaperToProject attaches a LibraryPaper into a Research Project's Literature list.
 func (a *App) LinkLibraryPaperToProject(paperID, projectSlug, role string) error {
 	a.ensureStore()
-	idx, err := a.lib.LoadIndex()
+	found, ok, err := a.lib.GetPaper(paperID)
 	if err != nil {
 		return err
 	}
-	var found *models.LibraryPaper
-	for i := range idx.Papers {
-		if idx.Papers[i].ID == paperID {
-			found = &idx.Papers[i]
-			break
-		}
-	}
-	if found == nil {
+	if !ok {
 		return fmt.Errorf("library paper not found")
 	}
-	bundle, err := a.store.LoadProjectBundle(projectSlug)
+	lit, err := a.store.LoadLiterature(projectSlug)
 	if err != nil {
 		return err
 	}
-	for _, l := range bundle.Literature {
+	for _, l := range lit {
 		if l.LibraryPaperID == found.ID || (found.CiteKey != "" && l.CiteKey == found.CiteKey) {
 			return nil // already linked
 		}
@@ -868,31 +952,23 @@ func (a *App) LinkLibraryPaperToProject(paperID, projectSlug, role string) error
 		Notes:          []models.PaperNote{},
 		AddedAt:        time.Now().Format(time.RFC3339),
 	}
-	updated := append([]models.LiteratureItem{item}, bundle.Literature...)
+	updated := append([]models.LiteratureItem{item}, lit...)
 	return a.store.SaveLiterature(projectSlug, updated)
 }
 
 // EnsureLibraryPaper resolves a project's literature entry to a Global Library paper.
 func (a *App) EnsureLibraryPaper(lit models.LiteratureItem) (models.LibraryPaper, error) {
 	a.ensureStore()
-	idx, err := a.lib.LoadIndex()
+	paper, ok, err := a.lib.FindPaper(lit.LibraryPaperID, lit.ZoteroKey, lit.CiteKey)
 	if err != nil {
 		return models.LibraryPaper{}, err
 	}
-	var paper models.LibraryPaper
-	for _, candidate := range idx.Papers {
-		if candidate.ID == lit.LibraryPaperID {
-			paper = candidate
-			break
-		}
-		if lit.ZoteroKey != "" && candidate.ZoteroKey == lit.ZoteroKey {
-			paper = candidate
-		} else if paper.ID == "" && lit.CiteKey != "" && strings.EqualFold(candidate.CiteKey, lit.CiteKey) &&
-			(lit.ZoteroKey == "" || candidate.ZoteroKey == "") {
-			paper = candidate
-		}
+	if ok && paper.ID != lit.LibraryPaperID && lit.ZoteroKey != "" && paper.ZoteroKey != "" && paper.ZoteroKey != lit.ZoteroKey {
+		// CiteKey collision between two distinct Zotero items; treat as not found.
+		ok = false
+		paper = models.LibraryPaper{}
 	}
-	if paper.ID == "" {
+	if !ok || paper.ID == "" {
 		paper, err = a.lib.UpsertPaper(models.LibraryPaper{
 			CiteKey:     lit.CiteKey,
 			ItemType:    "article",
@@ -966,44 +1042,100 @@ func (a *App) SyncWorkspaceNow() (models.WorkspaceSyncReport, error) {
 // SyncPaperPDFFromZotero fetches a single Library paper's PDF from Zotero (Local / API / WebDAV).
 func (a *App) SyncPaperPDFFromZotero(paperID string) (models.LibraryPaper, error) {
 	a.ensureStore()
-	idx, err := a.lib.LoadIndex()
+	p, ok, err := a.lib.GetPaper(paperID)
 	if err != nil {
 		return models.LibraryPaper{}, err
 	}
-	for _, p := range idx.Papers {
-		if p.ID == paperID {
-			if p.ZoteroKey == "" {
-				return p, fmt.Errorf("paper is not linked to a Zotero item")
-			}
-			updated := a.tryCopyZoteroPDFToPaper(p, p.ZoteroKey, "")
-			if updated.PDFFile == "" {
-				return updated, fmt.Errorf("could not locate PDF in local Zotero or WebDAV")
-			}
-			return updated, nil
-		}
+	if !ok {
+		return models.LibraryPaper{}, fmt.Errorf("paper not found")
 	}
-	return models.LibraryPaper{}, fmt.Errorf("paper not found")
+	if p.ZoteroKey == "" {
+		return p, fmt.Errorf("paper is not linked to a Zotero item")
+	}
+	updated := a.tryCopyZoteroPDFToPaper(p, p.ZoteroKey, "")
+	if updated.PDFFile == "" {
+		return updated, fmt.Errorf("could not locate PDF in local Zotero or WebDAV")
+	}
+	return updated, nil
 }
 
 // SyncMissingPDFsFromWebDAV scans all Zotero-linked Library papers missing a local PDF
-// and fetches them from Local Zotero / Zotero API / WebDAV.
+// and fetches them concurrently from Local Zotero / Zotero API / WebDAV.
 func (a *App) SyncMissingPDFsFromWebDAV() (int, error) {
 	a.ensureStore()
 	idx, err := a.lib.LoadIndex()
 	if err != nil {
 		return 0, err
 	}
-	synced := 0
+	var missing []models.LibraryPaper
 	for _, p := range idx.Papers {
-		if p.PDFFile != "" || p.ZoteroKey == "" {
-			continue
-		}
-		updated := a.tryCopyZoteroPDFToPaper(p, p.ZoteroKey, "")
-		if updated.PDFFile != "" {
-			synced++
+		if p.PDFFile == "" && p.ZoteroKey != "" {
+			missing = append(missing, p)
 		}
 	}
-	return synced, nil
+	if len(missing) == 0 {
+		return 0, nil
+	}
+
+	reader := a.zoteroReader()
+	wd := a.webdavConfig()
+	jobCh := make(chan models.LibraryPaper, len(missing))
+	for _, p := range missing {
+		jobCh <- p
+	}
+	close(jobCh)
+
+	pdfUpdates := make(map[string]string)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	workers := 6
+	if len(missing) < workers {
+		workers = len(missing)
+	}
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for p := range jobCh {
+				details, err := reader.GetPaperDetails(p.ZoteroKey)
+				if err != nil || details.PDFAttachKey == "" {
+					continue
+				}
+				var filename string
+				if localPDF := reader.ResolveLocalPDFPath(details.PDFAttachKey); localPDF != "" {
+					if fn, err := a.lib.CopyPDFFile(p.ID, localPDF); err == nil {
+						filename = fn
+					}
+				}
+				if filename == "" {
+					if pdfBytes, err := reader.FetchPDFBytesViaAPI(details.PDFAttachKey); err == nil && len(pdfBytes) > 0 {
+						if fn, err := a.lib.WritePDFBytes(p.ID, pdfBytes); err == nil {
+							filename = fn
+						}
+					}
+				}
+				if filename == "" && wd.Enabled() {
+					if pdfBytes, err := zotero.FetchPDFFromWebDAV(wd, details.PDFAttachKey); err == nil && len(pdfBytes) > 0 {
+						if fn, err := a.lib.WritePDFBytes(p.ID, pdfBytes); err == nil {
+							filename = fn
+						}
+					}
+				}
+				if filename != "" {
+					mu.Lock()
+					pdfUpdates[p.ID] = filename
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if len(pdfUpdates) > 0 {
+		if err := a.lib.BatchAttachPDFs(pdfUpdates); err != nil {
+			return 0, err
+		}
+	}
+	return len(pdfUpdates), nil
 }
 
 func (a *App) tryCopyZoteroPDFToPaper(p models.LibraryPaper, zoteroKey, pdfAttachKey string) models.LibraryPaper {

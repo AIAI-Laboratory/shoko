@@ -41,7 +41,8 @@ interface Props {
   active?: boolean;
   pdfSource?: string;
   onPaperUpdated: (updated: LibraryPaper) => void;
-  onClose: () => void;
+  onClose: (paperId?: any) => void;
+  paperIdForClose?: string;
 }
 
 const HIGHLIGHT_COLORS: {
@@ -293,9 +294,12 @@ const PDFPageCard: React.FC<SinglePageProps> = React.memo(({
   );
 });
 
-export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true, pdfSource, onPaperUpdated, onClose }) => {
+export const InAppPDFReader: React.FC<Props> = React.memo(({ paper, embedded, active = true, pdfSource, onPaperUpdated, onClose, paperIdForClose }) => {
   const confirm = useConfirm();
-  useEscapeDismiss(!embedded, onClose);
+  const handleClose = useCallback(() => {
+    onClose(paperIdForClose);
+  }, [onClose, paperIdForClose]);
+  useEscapeDismiss(!embedded, handleClose);
 
   const [pdf, setPdf] = useState<{ doc: pdfjsLib.PDFDocumentProxy; firstPageSize: PageSize } | null>(null);
   const pdfDoc = pdf?.doc;
@@ -313,6 +317,10 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
 
   const [highlights, setHighlights] = useState<LibraryHighlight[]>([]);
   const [activeHlId, setActiveHlId] = useState<string | null>(null);
+  const activeHlPage = useMemo(() => {
+    if (!activeHlId) return null;
+    return highlights.find((h) => h.id === activeHlId)?.page ?? null;
+  }, [activeHlId, highlights]);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
 
@@ -757,7 +765,7 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
         <div className="mac-no-drag flex items-center gap-1 shrink-0">
           {!embedded && (
             <button
-              onClick={onClose}
+              onClick={handleClose}
               className="h-7 px-2 mr-1 inline-flex items-center gap-1 rounded text-xs font-medium text-zinc-700 hover:text-zinc-950 hover:bg-zinc-200/70 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -994,9 +1002,9 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
                   renderPage={active && renderWindow.has(pageNum)}
                   highlights={highlightsByPage.get(pageNum) || EMPTY_HIGHLIGHTS}
                   liveRects={liveSel?.page === pageNum ? liveSel.rects : EMPTY_RECTS}
-                  liveKind={toolMode}
-                  liveColor={activeColor}
-                  activeHighlightId={activeHlId}
+                  liveKind={liveSel?.page === pageNum ? toolMode : 'none'}
+                  liveColor={liveSel?.page === pageNum ? activeColor : 'yellow'}
+                  activeHighlightId={activeHlPage === pageNum ? activeHlId : null}
                   onHighlightClick={handleHighlightClick}
                   registerPageEl={registerPageEl}
                 />
@@ -1324,4 +1332,4 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
       </div>
     </div>
   );
-};
+});

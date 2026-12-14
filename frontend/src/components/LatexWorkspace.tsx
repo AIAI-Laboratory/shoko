@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Save,
@@ -177,12 +177,14 @@ function parseOutlineTree(src: string): { tree: OutlineItem[]; total: number } {
   return { tree: roots, total: flat.length };
 }
 
-// Each line is independent, so typing only re-highlights lines whose text changed.
-const LatexLine = React.memo(function LatexLine({
-  line, number, active,
-}: { line: string; number: number; active: boolean }) {
-  const esc = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const HIGHLIGHT_CACHE_MAX = 4096;
+const latexLineHtmlCache = new Map<string, string>();
+const escLatexHtml = (s: string) =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function highlightLatexLineCached(line: string): string {
+  const cached = latexLineHtmlCache.get(line);
+  if (cached !== undefined) return cached;
 
   let codePart = line;
   let commentPart = '';
@@ -194,7 +196,7 @@ const LatexLine = React.memo(function LatexLine({
     }
   }
 
-  let html = esc(codePart)
+  let html = escLatexHtml(codePart)
     .replace(/(\$[^$]+\$)/g, '<span class="text-teal-700">$1</span>')
     .replace(
       /(\\(?:begin|end))(\{[^}]*\})/g,
@@ -203,14 +205,33 @@ const LatexLine = React.memo(function LatexLine({
     .replace(/(\\[a-zA-Z@]+\*?)/g, '<span class="text-blue-700">$1</span>');
 
   if (commentPart) {
-    html += `<span class="text-zinc-400 italic">${esc(commentPart)}</span>`;
+    html += `<span class="text-zinc-400 italic">${escLatexHtml(commentPart)}</span>`;
   }
+  const result = html || '&nbsp;';
+  if (latexLineHtmlCache.size >= HIGHLIGHT_CACHE_MAX) {
+    latexLineHtmlCache.clear();
+  }
+  latexLineHtmlCache.set(line, result);
+  return result;
+}
+
+// Each line is independent & cached, so typing or inserting newlines hits O(1) cache on unchanged lines.
+const LatexLine = React.memo(function LatexLine({
+  line,
+  number,
+  active,
+}: {
+  line: string;
+  number: number;
+  active: boolean;
+}) {
+  const html = highlightLatexLineCached(line);
   return (
     <div className="relative min-h-[20px]">
       <span className={`absolute -left-[3.35rem] top-0 w-9 text-right text-[11.5px] select-none ${
         active ? 'text-zinc-900 font-semibold' : 'text-zinc-400'
       }`}>{number}</span>
-      <span dangerouslySetInnerHTML={{ __html: html || '&nbsp;' }} />
+      <span dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 });
@@ -328,7 +349,7 @@ const CompiledPDFPage: React.FC<{
   );
 });
 
-export const LatexWorkspace: React.FC<Props> = ({
+export const LatexWorkspace: React.FC<Props> = React.memo(({
   doc,
   libraryPapers,
   engineName,
@@ -620,21 +641,34 @@ export const LatexWorkspace: React.FC<Props> = ({
     };
   }, [pdf, zoomMode, layoutMode]);
 
-  // Draggable splitter between Editor & PDF
+  // Draggable splitter between Editor & PDF (rAF-throttled to avoid 120Hz React re-renders)
   useEffect(() => {
+    let rafId = 0;
+    let pendingClientX = 0;
     const onMove = (e: MouseEvent) => {
       if (!draggingSplitRef.current || !splitContainerRef.current) return;
-      const rect = splitContainerRef.current.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setSplitPct(Math.max(25, Math.min(75, pct)));
+      pendingClientX = e.clientX;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (!splitContainerRef.current) return;
+        const rect = splitContainerRef.current.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const pct = ((pendingClientX - rect.left) / rect.width) * 100;
+        setSplitPct(Math.max(25, Math.min(75, pct)));
+      });
     };
     const onUp = () => {
       draggingSplitRef.current = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
@@ -913,11 +947,17 @@ export const LatexWorkspace: React.FC<Props> = ({
     }
   };
 
-  const updateCursorLine = () => {
+  const updateCursorLine = (textOverride?: string, posOverride?: number) => {
     const el = textareaRef.current;
     if (!el) return;
-    const pos = el.selectionStart ?? 0;
-    setActiveLine(content.slice(0, pos).split('\n').length);
+    const text = textOverride ?? el.value;
+    const pos = posOverride ?? el.selectionStart ?? 0;
+    let line = 1;
+    const limit = Math.min(pos, text.length);
+    for (let i = 0; i < limit; i++) {
+      if (text.charCodeAt(i) === 10) line++;
+    }
+    setActiveLine(line);
   };
 
   const jumpToPDFPage = (pg: number) => {
@@ -941,9 +981,10 @@ export const LatexWorkspace: React.FC<Props> = ({
     [layoutMode]
   );
 
+  const deferredOutlineContent = useDeferredValue(content);
   const { tree: outlineTree, total: outlineTotal } = useMemo(
-    () => (activeFile.endsWith('.tex') ? parseOutlineTree(content) : { tree: [], total: 0 }),
-    [content, activeFile]
+    () => (activeFile.endsWith('.tex') ? parseOutlineTree(deferredOutlineContent) : { tree: [], total: 0 }),
+    [deferredOutlineContent, activeFile]
   );
   const highlightedLines = useMemo(() => content.split('\n').map((line, index) => (
     <LatexLine key={index} line={line} number={index + 1} active={index + 1 === activeLine} />
@@ -1013,18 +1054,23 @@ export const LatexWorkspace: React.FC<Props> = ({
   );
 
   const filteredCitePapers = useMemo(() => {
+    if (!showCitePicker) return [];
     const q = citeQuery.trim().toLowerCase();
-    return libraryPapers
-      .filter(
-        (p) =>
-          !q ||
-          p.title.toLowerCase().includes(q) ||
-          p.authors.toLowerCase().includes(q) ||
-          p.citeKey.toLowerCase().includes(q) ||
-          (p.year || '').includes(q)
-      )
-      .slice(0, 30);
-  }, [libraryPapers, citeQuery]);
+    const out: LibraryPaper[] = [];
+    for (const p of libraryPapers) {
+      if (
+        !q ||
+        p.title.toLowerCase().includes(q) ||
+        p.authors.toLowerCase().includes(q) ||
+        p.citeKey.toLowerCase().includes(q) ||
+        (p.year || '').includes(q)
+      ) {
+        out.push(p);
+        if (out.length >= 30) break;
+      }
+    }
+    return out;
+  }, [showCitePicker, libraryPapers, citeQuery]);
 
   // Build hierarchical file tree visibility
   const visibleFiles = useMemo(() => {
@@ -1526,11 +1572,12 @@ export const LatexWorkspace: React.FC<Props> = ({
                     ref={textareaRef}
                     value={content}
                     onChange={(e) => {
-                      setContent(e.target.value);
-                      updateCursorLine();
+                      const val = e.target.value;
+                      setContent(val);
+                      updateCursorLine(val, e.target.selectionStart ?? 0);
                     }}
-                    onClick={updateCursorLine}
-                    onKeyUp={updateCursorLine}
+                    onClick={() => updateCursorLine()}
+                    onKeyUp={() => updateCursorLine()}
                     onKeyDown={handleEditorKeyDown}
                     onScroll={syncEditorScroll}
                     spellCheck={false}
@@ -1932,4 +1979,4 @@ export const LatexWorkspace: React.FC<Props> = ({
       )}
     </div>
   );
-};
+});

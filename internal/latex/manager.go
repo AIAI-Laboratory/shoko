@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,13 +16,24 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var auxFileExts = []string{".aux", ".log", ".out", ".toc", ".bbl", ".blg", ".fls", ".fdb_latexmk", ".synctex.gz"}
+
+type cachedLatexMeta struct {
+	info os.FileInfo
+	doc  models.LatexDoc
+}
+
 type Manager struct {
-	mu      sync.RWMutex
-	dataDir string
+	mu        sync.RWMutex
+	dataDir   string
+	metaCache map[string]cachedLatexMeta
 }
 
 func NewManager(dataDir string) (*Manager, error) {
-	m := &Manager{dataDir: dataDir}
+	m := &Manager{
+		dataDir:   dataDir,
+		metaCache: make(map[string]cachedLatexMeta),
+	}
 	if err := os.MkdirAll(m.rootDir(), 0o755); err != nil {
 		return nil, err
 	}
@@ -32,6 +44,7 @@ func (m *Manager) SetDataDir(dataDir string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.dataDir = dataDir
+	m.metaCache = make(map[string]cachedLatexMeta)
 	return os.MkdirAll(filepath.Join(m.dataDir, "latex"), 0o755)
 }
 
@@ -65,23 +78,46 @@ func (m *Manager) safePath(docID, relPath string) (string, error) {
 	return full, nil
 }
 
+func cloneLatexDoc(d models.LatexDoc) models.LatexDoc {
+	d.Tags = slices.Clone(d.Tags)
+	return d
+}
+
+func sameMetaInfo(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
 func (m *Manager) ListDocs() ([]models.LatexDoc, error) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	root := m.rootDir()
+	m.mu.RUnlock()
 
-	entries, err := os.ReadDir(m.rootDir())
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []models.LatexDoc{}, nil
 		}
 		return nil, err
 	}
-	docs := make([]models.LatexDoc, 0)
+	docs := make([]models.LatexDoc, 0, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		metaPath := filepath.Join(m.rootDir(), e.Name(), ".shoko-latex.yaml")
+		id := e.Name()
+		metaPath := filepath.Join(root, id, ".shoko-latex.yaml")
+		info, err := os.Stat(metaPath)
+		if err != nil {
+			continue
+		}
+		m.mu.RLock()
+		cached, hit := m.metaCache[id]
+		m.mu.RUnlock()
+		if hit && sameMetaInfo(cached.info, info) {
+			docs = append(docs, cloneLatexDoc(cached.doc))
+			continue
+		}
+
 		data, err := os.ReadFile(metaPath)
 		if err != nil {
 			continue
@@ -91,7 +127,7 @@ func (m *Manager) ListDocs() ([]models.LatexDoc, error) {
 			continue
 		}
 		if doc.ID == "" {
-			doc.ID = e.Name()
+			doc.ID = id
 		}
 		if doc.MainFile == "" {
 			doc.MainFile = "main.tex"
@@ -99,6 +135,9 @@ func (m *Manager) ListDocs() ([]models.LatexDoc, error) {
 		if doc.Tags == nil {
 			doc.Tags = []string{}
 		}
+		m.mu.Lock()
+		m.metaCache[id] = cachedLatexMeta{info: info, doc: cloneLatexDoc(doc)}
+		m.mu.Unlock()
 		docs = append(docs, doc)
 	}
 	sort.Slice(docs, func(i, j int) bool {
@@ -193,6 +232,7 @@ func (m *Manager) DeleteDoc(docID string) error {
 	if err != nil {
 		return err
 	}
+	delete(m.metaCache, docID)
 	return os.RemoveAll(dir)
 }
 
@@ -258,8 +298,7 @@ func (m *Manager) ListFiles(docID string) ([]models.LatexFileNode, error) {
 }
 
 func isAuxFile(lower string) bool {
-	auxExts := []string{".aux", ".log", ".out", ".toc", ".bbl", ".blg", ".fls", ".fdb_latexmk", ".synctex.gz"}
-	for _, ext := range auxExts {
+	for _, ext := range auxFileExts {
 		if strings.HasSuffix(lower, ext) {
 			return true
 		}
@@ -340,15 +379,14 @@ func (m *Manager) DeleteNode(docID, relPath string) error {
 }
 
 func (m *Manager) CopyAsset(docID, srcPath, targetSubDir string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	name := filepath.Base(srcPath)
 	rel := name
 	if strings.TrimSpace(targetSubDir) != "" {
 		rel = filepath.ToSlash(filepath.Join(targetSubDir, name))
 	}
+	m.mu.RLock()
 	dest, err := m.safePath(docID, rel)
+	m.mu.RUnlock()
 	if err != nil {
 		return "", err
 	}
@@ -368,34 +406,50 @@ func (m *Manager) CopyAsset(docID, srcPath, targetSubDir string) (string, error)
 	if _, err := io.Copy(out, in); err != nil {
 		return "", err
 	}
+	m.mu.Lock()
 	m.touchDocLocked(docID)
+	m.mu.Unlock()
 	return rel, nil
+}
+
+// ServeLatex serves compiled PDFs and image assets at /local-latex/<docID>/<relPath>.
+func (m *Manager) ServeLatex(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/local-latex/")
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	m.mu.RLock()
+	full, err := m.safePath(parts[0], parts[1])
+	m.mu.RUnlock()
+	if err != nil {
+		http.Error(w, "invalid path", http.StatusBadRequest)
+		return
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil || stat.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	if strings.HasSuffix(strings.ToLower(full), ".pdf") {
+		w.Header().Set("Content-Type", "application/pdf")
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, stat.Name(), stat.ModTime(), f)
 }
 
 // WrapAssetMiddleware serves compiled PDFs and image assets at /local-latex/<docID>/<relPath>.
 func (m *Manager) WrapAssetMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/local-latex/") {
-			rest := strings.TrimPrefix(r.URL.Path, "/local-latex/")
-			parts := strings.SplitN(rest, "/", 2)
-			if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-				http.NotFound(w, r)
-				return
-			}
-			full, err := m.safePath(parts[0], parts[1])
-			if err != nil {
-				http.Error(w, "invalid path", http.StatusBadRequest)
-				return
-			}
-			if _, err := os.Stat(full); err != nil {
-				http.NotFound(w, r)
-				return
-			}
-			if strings.HasSuffix(strings.ToLower(full), ".pdf") {
-				w.Header().Set("Content-Type", "application/pdf")
-			}
-			w.Header().Set("Cache-Control", "no-store")
-			http.ServeFile(w, r, full)
+			m.ServeLatex(w, r)
 			return
 		}
 		if next != nil {
@@ -409,7 +463,14 @@ func (m *Manager) writeMetaLocked(dir string, doc models.LatexDoc) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, ".shoko-latex.yaml"), b, 0o644)
+	metaPath := filepath.Join(dir, ".shoko-latex.yaml")
+	if err := os.WriteFile(metaPath, b, 0o644); err != nil {
+		return err
+	}
+	if info, err := os.Stat(metaPath); err == nil && doc.ID != "" {
+		m.metaCache[doc.ID] = cachedLatexMeta{info: info, doc: cloneLatexDoc(doc)}
+	}
+	return nil
 }
 
 func (m *Manager) touchDocLocked(docID string) {
@@ -418,13 +479,20 @@ func (m *Manager) touchDocLocked(docID string) {
 		return
 	}
 	metaPath := filepath.Join(dir, ".shoko-latex.yaml")
-	data, err := os.ReadFile(metaPath)
-	if err != nil {
-		return
-	}
 	var doc models.LatexDoc
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return
+	if cached, ok := m.metaCache[docID]; ok {
+		doc = cloneLatexDoc(cached.doc)
+	} else {
+		data, err := os.ReadFile(metaPath)
+		if err != nil {
+			return
+		}
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			return
+		}
+		if doc.ID == "" {
+			doc.ID = docID
+		}
 	}
 	doc.UpdatedAt = time.Now().Format(time.RFC3339)
 	_ = m.writeMetaLocked(dir, doc)
