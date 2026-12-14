@@ -10,6 +10,10 @@ export function AttachPDFBase64ToPaper(arg1, arg2) {
   return window['go']['main']['App']['AttachPDFBase64ToPaper'](arg1, arg2);
 }
 
+export function CheckForAppUpdate() {
+  return window['go']['main']['App']['CheckForAppUpdate']();
+}
+
 export function ChooseAndAttachPDF(arg1) {
   return window['go']['main']['App']['ChooseAndAttachPDF'](arg1);
 }
@@ -74,6 +78,10 @@ export function DeleteProject(arg1) {
   return window['go']['main']['App']['DeleteProject'](arg1);
 }
 
+export function DownloadAppUpdate(arg1) {
+  return window['go']['main']['App']['DownloadAppUpdate'](arg1);
+}
+
 export function EnsureLibraryPaper(arg1) {
   return window['go']['main']['App']['EnsureLibraryPaper'](arg1);
 }
@@ -136,6 +144,10 @@ export function ImportZoteroCollection(arg1, arg2, arg3) {
 
 export function ImportZoteroToLibrary(arg1, arg2) {
   return window['go']['main']['App']['ImportZoteroToLibrary'](arg1, arg2);
+}
+
+export function InstallAppUpdate() {
+  return window['go']['main']['App']['InstallAppUpdate']();
 }
 
 export function LinkLibraryPaperToProject(arg1, arg2, arg3) {

@@ -81,6 +81,7 @@ import { LibraryView } from './components/LibraryView';
 import { LatexDashboard } from './components/LatexDashboard';
 import { LatexWorkspace } from './components/LatexWorkspace';
 import { SettingsModal } from './components/SettingsModal';
+import { useAppUpdates } from './hooks/useAppUpdates';
 import { backdropMouseDown, useEscapeDismiss } from './hooks/useEscapeDismiss';
 import { useConfirm } from './components/ConfirmProvider';
 import { WindowToggleMaximise } from '../wailsjs/runtime/runtime';
@@ -89,6 +90,7 @@ const TAB_ORDER: ActiveTab[] = ['overview', 'literature', 'datasets', 'experimen
 
 export default function App() {
   const confirm = useConfirm();
+  const updates = useAppUpdates();
   const [config, setConfig] = useState<AppConfig>({
     dataDir: '',
     zoteroApiUrl: 'http://localhost:23119/api',
@@ -1068,6 +1070,16 @@ export default function App() {
         )}
 
         <div className="mac-no-drag flex items-center gap-1.5 shrink-0">
+          {updates.status?.availableVersion && (
+            <button
+              type="button"
+              onClick={() => setShowSettings(true)}
+              className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md cursor-pointer"
+            >
+              <RefreshCw aria-hidden="true" className="size-3" />
+              {updates.status.ready ? 'Update Ready' : 'Update Available'}
+            </button>
+          )}
           {toast && (
             <span className="text-[11px] font-medium px-2.5 py-1 rounded-md bg-zinc-900 text-white mr-1">
               {toast}
@@ -2012,6 +2024,7 @@ export default function App() {
 
       {showSettings && (
         <SettingsModal
+          updates={updates}
           config={config}
           zoteroStatus={zoteroStatus}
           onSaveConfig={handleSaveConfig}

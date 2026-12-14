@@ -17,20 +17,22 @@ import (
 	"Shoko/internal/library"
 	"Shoko/internal/models"
 	"Shoko/internal/storage"
+	"Shoko/internal/updater"
 	"Shoko/internal/zotero"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type App struct {
-	ctx   context.Context
-	store *storage.Store
-	lib   *library.Manager
-	tex   *latex.Manager
+	ctx     context.Context
+	store   *storage.Store
+	lib     *library.Manager
+	tex     *latex.Manager
+	updates *updater.Updater
 }
 
 func NewApp() *App {
-	return &App{}
+	return &App{updates: updater.New()}
 }
 
 func (a *App) ensureStore() {
@@ -84,6 +86,28 @@ func (a *App) startup(ctx context.Context) {
 }
 
 // --- Config & System ---
+
+func (a *App) CheckForAppUpdate() (updater.Status, error) {
+	if a.ctx == nil || runtime.Environment(a.ctx).BuildType != "production" {
+		return updater.Status{}, nil
+	}
+	return a.updates.Check()
+}
+
+func (a *App) DownloadAppUpdate(version string) (updater.Status, error) {
+	return a.updates.Prepare(version)
+}
+
+func (a *App) InstallAppUpdate() error {
+	if a.ctx == nil {
+		return fmt.Errorf("app not initialized")
+	}
+	if err := a.updates.Install(); err != nil {
+		return err
+	}
+	runtime.Quit(a.ctx)
+	return nil
+}
 
 func (a *App) GetConfig() models.AppConfig {
 	return a.store.GetConfig()

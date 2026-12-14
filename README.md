@@ -120,6 +120,12 @@ wails build
 open build/bin/Shoko.app
 ```
 
+### Update Shoko on macOS
+
+Shoko checks GitHub Releases shortly after launch and every four hours while it is open. Use **Settings → Shoko Updates** to check manually. When a new version is available, choose **Download Update**, save any open edits, then choose **Install & Restart**.
+
+To publish an update, set `info.productVersion` in `wails.json`, tag the release `vX.Y.Z`, and attach the Universal disk image as `Shoko-X.Y.Z-macOS-universal.dmg`. The image must contain a signed `Shoko.app` with the matching version and bundle identifier. Shoko verifies the download against GitHub's asset SHA-256 before mounting it.
+
 ### Run Tests
 ```bash
 go test ./...

@@ -8,6 +8,7 @@ import {
   VerifyWebDAV,
 } from '../../wailsjs/go/main/App';
 import { backdropMouseDown, useEscapeDismiss } from '../hooks/useEscapeDismiss';
+import { AppUpdateSettings } from './AppUpdateSettings';
 
 interface Props {
   config: AppConfig;
@@ -15,6 +16,7 @@ interface Props {
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
   onReloadLibrary?: () => Promise<void>;
   onClose: () => void;
+  updates: React.ComponentProps<typeof AppUpdateSettings>['updates'];
 }
 
 export const SettingsModal: React.FC<Props> = ({
@@ -23,6 +25,7 @@ export const SettingsModal: React.FC<Props> = ({
   onSaveConfig,
   onReloadLibrary,
   onClose,
+  updates,
 }) => {
   const [form, setForm] = useState<AppConfig>({
     ...config,
@@ -122,6 +125,7 @@ export const SettingsModal: React.FC<Props> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          <AppUpdateSettings updates={updates} />
           <div>
             <label className="block text-xs font-medium text-zinc-700 mb-1">
               Data Directory (Markdown & YAML)

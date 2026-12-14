@@ -1109,3 +1109,28 @@ export namespace models {
 
 }
 
+export namespace updater {
+
+	export class Status {
+	    currentVersion: string;
+	    availableVersion: string;
+	    releaseUrl: string;
+	    ready: boolean;
+	    supported: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new Status(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.currentVersion = source["currentVersion"];
+	        this.availableVersion = source["availableVersion"];
+	        this.releaseUrl = source["releaseUrl"];
+	        this.ready = source["ready"];
+	        this.supported = source["supported"];
+	    }
+	}
+
+}
+
