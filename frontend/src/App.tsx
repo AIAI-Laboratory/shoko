@@ -51,7 +51,6 @@ import {
   DeleteExperiment,
   DeleteLatexDoc,
   DeleteProject,
-  GetComparisonMatrix,
   GetConfig,
   GetLatexEngine,
   GetLibraryIndex,
@@ -66,7 +65,6 @@ import {
   SaveDrafts,
   SaveExperiment,
   SaveLibraryFolders,
-  SaveLibraryPaper,
   SaveLiterature,
   SaveProject,
   SaveRQs,
@@ -157,14 +155,18 @@ export default function App() {
     setTimeout(() => setToast(''), 2200);
   };
 
+  const libraryRequest = React.useRef(0);
   const refreshLibrary = async () => {
+    const request = ++libraryRequest.current;
     try {
       const idx = (await GetLibraryIndex()) as unknown as LibraryIndex;
+      if (request !== libraryRequest.current) return;
       setLibraryIndex({
         folders: idx?.folders || [],
         papers: idx?.papers || [],
       });
     } catch {
+      if (request !== libraryRequest.current) return;
       setLibraryIndex({ folders: [], papers: [] });
     }
   };
@@ -199,9 +201,12 @@ export default function App() {
     setWorkspaceMode('latex');
   };
 
+  const latexRequest = React.useRef(0);
   const refreshLatex = async (preferredDocId?: string) => {
+    const request = ++latexRequest.current;
     try {
       const [docs, eng] = await Promise.all([ListLatexDocs(), GetLatexEngine()]);
+      if (request !== latexRequest.current) return;
       const list = (docs as unknown as LatexDoc[]) || [];
       setLatexDocs(list);
       setLatexEngine(eng || '');
@@ -211,7 +216,7 @@ export default function App() {
         setSelectedLatexDocId('');
       }
     } catch {
-      setLatexDocs([]);
+      if (request === latexRequest.current) setLatexDocs([]);
     }
   };
 
@@ -266,20 +271,35 @@ export default function App() {
     });
   };
 
-  const getDescendantFolderIds = (rootId: string): Set<string> => {
-    const result = new Set<string>([rootId]);
-    let added = true;
-    while (added) {
-      added = false;
-      for (const f of libraryIndex.folders) {
-        if (f.parentId && result.has(f.parentId) && !result.has(f.id)) {
-          result.add(f.id);
-          added = true;
-        }
+  const { childrenByParent, folderCounts, pdfCount } = React.useMemo(() => {
+    const childrenByParent = new Map<string, LibraryFolder[]>();
+    for (const folder of libraryIndex.folders) {
+      const parent = folder.parentId || '';
+      const children = childrenByParent.get(parent) || [];
+      children.push(folder);
+      childrenByParent.set(parent, children);
+    }
+    for (const children of childrenByParent.values()) {
+      children.sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    let pdfCount = 0;
+    const folderCounts = new Map<string, number>();
+    for (const paper of libraryIndex.papers) {
+      if (paper.pdfFile) pdfCount++;
+      if (paper.folderId) {
+        folderCounts.set(paper.folderId, (folderCounts.get(paper.folderId) || 0) + 1);
       }
     }
-    return result;
-  };
+    const countPapers = (id: string): number => {
+      let count = folderCounts.get(id) || 0;
+      for (const child of childrenByParent.get(id) || []) count += countPapers(child.id);
+      folderCounts.set(id, count);
+      return count;
+    };
+    countPapers('');
+    return { childrenByParent, folderCounts, pdfCount };
+  }, [libraryIndex]);
 
   const handleCreateLibFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -304,7 +324,10 @@ export default function App() {
 
   const handleDeleteLibFolder = async (fld: LibraryFolder, e: React.MouseEvent) => {
     e.stopPropagation();
-    const toRemove = getDescendantFolderIds(fld.id);
+    const toRemove = new Set([fld.id]);
+    for (const id of toRemove) {
+      for (const child of childrenByParent.get(id) || []) toRemove.add(child.id);
+    }
     const ok = await confirm({
       title: `Delete folder "${fld.name}"?`,
       message:
@@ -313,16 +336,13 @@ export default function App() {
           : 'Papers inside will remain in My Library.',
     });
     if (!ok) return;
-    for (const p of libraryIndex.papers.filter((x) => x.folderId && toRemove.has(x.folderId))) {
-      await SaveLibraryPaper({ ...p, folderId: '' } as any);
-    }
     await SaveLibraryFolders(libraryIndex.folders.filter((x) => !toRemove.has(x.id)) as any);
     if (toRemove.has(selectedLibFolder)) setSelectedLibFolder('__all__');
     await refreshLibrary();
     notify('Folder deleted');
   };
 
-  const allLibraryTags = React.useMemo(() => {
+  const libraryTags = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of libraryIndex.papers) {
       for (const t of p.tags || []) {
@@ -330,25 +350,24 @@ export default function App() {
         if (clean) counts.set(clean, (counts.get(clean) || 0) + 1);
       }
     }
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [libraryIndex.papers]);
+
+  const allLibraryTags = React.useMemo(() => {
     const q = tagFilterQuery.trim().toLowerCase();
-    return Array.from(counts.entries())
-      .filter(([tag]) => !q || tag.toLowerCase().includes(q))
-      .sort((a, b) => a[0].localeCompare(b[0]));
-  }, [libraryIndex.papers, tagFilterQuery]);
+    return q ? libraryTags.filter(([tag]) => tag.toLowerCase().includes(q)) : libraryTags;
+  }, [libraryTags, tagFilterQuery]);
 
   const renderLibraryFolderTree = (parentId: string, depth: number): React.ReactNode => {
-    const children = libraryIndex.folders
-      .filter((f) => (f.parentId || '') === parentId)
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const children = childrenByParent.get(parentId) || [];
 
     return (
       <>
         {children.map((fld) => {
           const active = selectedLibFolder === fld.id && activeLibTab === '__library__';
-          const hasChildren = libraryIndex.folders.some((c) => (c.parentId || '') === fld.id);
+          const hasChildren = childrenByParent.has(fld.id);
           const collapsed = !!collapsedLibFolders[fld.id];
-          const descendants = getDescendantFolderIds(fld.id);
-          const cnt = libraryIndex.papers.filter((p) => p.folderId && descendants.has(p.folderId)).length;
+          const cnt = folderCounts.get(fld.id) || 0;
 
           return (
             <div key={fld.id}>
@@ -456,19 +475,36 @@ export default function App() {
     );
   };
 
-  const refreshAll = async (preferredSlug?: string) => {
-    const [cfg, zst, list] = await Promise.all([
-      GetConfig(),
-      GetZoteroStatus(),
-      ListProjects(),
-      refreshLibrary(),
-      refreshLatex(),
-    ]);
-    const parsedCfg = cfg as unknown as AppConfig;
-    setConfig({ ...parsedCfg, categories: parsedCfg?.categories || [] });
-    setZoteroStatus(zst as unknown as ZoteroStatus);
+  const refreshId = React.useRef(0);
+  const projectsRequest = React.useRef(0);
+  const bundleRequest = React.useRef(0);
+
+  const refreshAll = async () => {
+    const request = ++refreshId.current;
+    // A slow Zotero connection or library scan must not block the project view.
+    void GetZoteroStatus().then((status) => {
+      if (request === refreshId.current) setZoteroStatus(status as unknown as ZoteroStatus);
+    }).catch(() => {
+      if (request === refreshId.current) setZoteroStatus(null);
+    });
+    void refreshLibrary();
+    void refreshLatex();
+    const configRequest = GetConfig().then((cfg) => {
+      if (request !== refreshId.current) return;
+      const parsedCfg = cfg as unknown as AppConfig;
+      setConfig({ ...parsedCfg, categories: parsedCfg?.categories || [] });
+    });
+    await Promise.all([configRequest, refreshProjects()]);
+  };
+
+  const refreshProjects = async (preferredSlug?: string) => {
+    const request = ++projectsRequest.current;
+    const selection = bundleRequest.current;
+    const list = await ListProjects();
+    if (request !== projectsRequest.current) return;
     const projList = (list as unknown as Project[]) || [];
     setProjects(projList);
+    if (selection !== bundleRequest.current) return;
 
     const target = preferredSlug || selectedSlug || projList[0]?.slug || '';
     if (target && projList.some((p) => p.slug === target)) {
@@ -478,6 +514,7 @@ export default function App() {
       setSelectedSlug(projList[0].slug);
       await loadBundle(projList[0].slug);
     } else {
+      bundleRequest.current++;
       setSelectedSlug('');
       setBundle(null);
       setMatrix(null);
@@ -485,11 +522,9 @@ export default function App() {
   };
 
   const loadBundle = async (slug: string) => {
-    const [rawB, rawM] = await Promise.all([
-      LoadProjectBundle(slug),
-      GetComparisonMatrix(slug),
-    ]);
-    const b = rawB as unknown as ProjectBundle;
+    const request = ++bundleRequest.current;
+    const b = (await LoadProjectBundle(slug)) as unknown as ProjectBundle;
+    if (request !== bundleRequest.current) return;
     setBundle({
       project: {
         ...b.project,
@@ -505,7 +540,7 @@ export default function App() {
       experiments: b.experiments || [],
       drafts: b.drafts || [],
     });
-    const m = rawM as unknown as ComparisonMatrix;
+    const m = b.matrix;
     setMatrix({
       datasets: m?.datasets || [],
       metrics: m?.metrics || [],
@@ -624,7 +659,7 @@ export default function App() {
       await SaveProject({ ...p, categoryId: '' } as any);
     }
     await saveCategories(categories.filter((c) => c.id !== cat.id));
-    await refreshAll();
+    await refreshProjects();
     notify('Category deleted');
   };
 
@@ -635,7 +670,7 @@ export default function App() {
     if (categoryId) {
       setCollapsedCats((prev) => ({ ...prev, [categoryId]: false }));
     }
-    await refreshAll(selectedSlug);
+    await refreshProjects(selectedSlug);
     notify('Project moved');
   };
 
@@ -672,7 +707,7 @@ export default function App() {
     setNewProjForm({ categoryId: '', title: '', venue: '', objective: '', overleafUrl: '' });
     setWorkspaceMode('project');
     setActiveTab('overview');
-    await refreshAll((created as unknown as Project).slug);
+    await refreshProjects((created as unknown as Project).slug);
     notify('Project created');
   };
 
@@ -681,7 +716,7 @@ export default function App() {
     setShowNewProject(false);
     setWorkspaceMode('project');
     setActiveTab('overview');
-    await refreshAll((created as unknown as Project).slug);
+    await refreshProjects((created as unknown as Project).slug);
     notify('Sample project created');
   };
 
@@ -694,13 +729,13 @@ export default function App() {
     });
     if (!ok) return;
     await DeleteProject(slug);
-    await refreshAll();
+    await refreshProjects();
     notify('Project deleted');
   };
 
   const handleSaveProject = async (p: Project) => {
     await SaveProject(p as any);
-    await refreshAll(p.slug);
+    await refreshProjects(p.slug);
     notify('Saved');
   };
 
@@ -1249,7 +1284,7 @@ export default function App() {
                   <span className="truncate">With Local PDF</span>
                 </span>
                 <span className="text-[10.5px] font-mono text-zinc-500 tabular-nums">
-                  {libraryIndex.papers.filter((p) => !!p.pdfFile).length}
+                  {pdfCount}
                 </span>
               </button>
 

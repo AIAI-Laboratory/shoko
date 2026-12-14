@@ -54,7 +54,8 @@ import {
   SyncLibraryBibToLatexDoc,
   WriteLatexFile,
 } from '../../wailsjs/go/main/App';
-import { pdfjsLib } from '../utils/pdfLoader';
+import { type PageSize, usePDFPage, usePDFViewport } from '../hooks/usePDFPages';
+import { loadPDFJS, type pdfjsLib } from '../utils/pdfLoader';
 import { backdropMouseDown, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import { useConfirm } from './ConfirmProvider';
 
@@ -175,43 +176,43 @@ function parseOutlineTree(src: string): { tree: OutlineItem[]; total: number } {
   return { tree: roots, total: flat.length };
 }
 
-/** Lightweight Overleaf-style LaTeX syntax highlighter with per-line numbers that stay locked during auto word-wrap */
-function highlightLatexHTML(src: string, activeLine: number): string {
+// Each line is independent, so typing only re-highlights lines whose text changed.
+const LatexLine = React.memo(function LatexLine({
+  line, number, active,
+}: { line: string; number: number; active: boolean }) {
   const esc = (s: string) =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-  return src
-    .split('\n')
-    .map((line, idx) => {
-      let codePart = line;
-      let commentPart = '';
-      for (let i = 0; i < line.length; i++) {
-        if (line[i] === '%' && (i === 0 || line[i - 1] !== '\\')) {
-          codePart = line.slice(0, i);
-          commentPart = line.slice(i);
-          break;
-        }
-      }
+  let codePart = line;
+  let commentPart = '';
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '%' && (i === 0 || line[i - 1] !== '\\')) {
+      codePart = line.slice(0, i);
+      commentPart = line.slice(i);
+      break;
+    }
+  }
 
-      let html = esc(codePart)
-        .replace(/(\$[^$]+\$)/g, '<span class="text-teal-700">$1</span>')
-        .replace(
-          /(\\(?:begin|end))(\{[^}]*\})/g,
-          '<span class="text-blue-700 font-medium">$1</span><span class="text-emerald-700">$2</span>'
-        )
-        .replace(/(\\[a-zA-Z@]+\*?)/g, '<span class="text-blue-700">$1</span>');
+  let html = esc(codePart)
+    .replace(/(\$[^$]+\$)/g, '<span class="text-teal-700">$1</span>')
+    .replace(
+      /(\\(?:begin|end))(\{[^}]*\})/g,
+      '<span class="text-blue-700 font-medium">$1</span><span class="text-emerald-700">$2</span>'
+    )
+    .replace(/(\\[a-zA-Z@]+\*?)/g, '<span class="text-blue-700">$1</span>');
 
-      if (commentPart) {
-        html += `<span class="text-zinc-400 italic">${esc(commentPart)}</span>`;
-      }
-      const lineNo = idx + 1;
-      const isAct = lineNo === activeLine;
-      return `<div class="relative min-h-[20px]"><span class="absolute -left-[3.35rem] top-0 w-9 text-right text-[11.5px] select-none ${
-        isAct ? 'text-zinc-900 font-semibold' : 'text-zinc-400'
-      }">${lineNo}</span>${html || '&nbsp;'}</div>`;
-    })
-    .join('');
-}
+  if (commentPart) {
+    html += `<span class="text-zinc-400 italic">${esc(commentPart)}</span>`;
+  }
+  return (
+    <div className="relative min-h-[20px]">
+      <span className={`absolute -left-[3.35rem] top-0 w-9 text-right text-[11.5px] select-none ${
+        active ? 'text-zinc-900 font-semibold' : 'text-zinc-400'
+      }`}>{number}</span>
+      <span dangerouslySetInnerHTML={{ __html: html || '&nbsp;' }} />
+    </div>
+  );
+});
 
 /** Find the best matching 1-based line number in LaTeX source for a clicked PDF text phrase */
 function findMatchingLatexLine(src: string, phrase: string): number | null {
@@ -268,84 +269,14 @@ function findMatchingLatexLine(src: string, phrase: string): number | null {
 const CompiledPDFPage: React.FC<{
   pdfDoc: pdfjsLib.PDFDocumentProxy;
   pageNum: number;
+  firstPageSize: PageSize;
+  renderPage: boolean;
   scale: number;
   registerEl: (page: number, el: HTMLDivElement | null) => void;
   onJumpToCode: (clickedPhrase: string) => void;
-}> = React.memo(({ pdfDoc, pageNum, scale, registerEl, onJumpToCode }) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const textLayerRef = useRef<HTMLDivElement | null>(null);
-  const [dims, setDims] = useState({ w: 595, h: 842 });
-
-  useEffect(() => {
-    registerEl(pageNum, containerRef.current);
-    return () => registerEl(pageNum, null);
-  }, [pageNum, registerEl]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let renderTask: pdfjsLib.RenderTask | null = null;
-    let textLayerInstance: pdfjsLib.TextLayer | null = null;
-
-    pdfDoc.getPage(pageNum).then(async (page) => {
-      if (cancelled) return;
-      const viewport = page.getViewport({ scale });
-      setDims({ w: Math.round(viewport.width), h: Math.round(viewport.height) });
-      const canvas = canvasRef.current;
-      const textDiv = textLayerRef.current;
-      if (!canvas || !textDiv) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(viewport.width * dpr);
-      canvas.height = Math.floor(viewport.height * dpr);
-      canvas.style.width = `${Math.floor(viewport.width)}px`;
-      canvas.style.height = `${Math.floor(viewport.height)}px`;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      renderTask = page.render({
-        canvasContext: ctx,
-        canvas,
-        viewport,
-        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-      });
-      try {
-        await renderTask.promise;
-      } catch {
-        return;
-      }
-      if (cancelled) return;
-
-      textDiv.innerHTML = '';
-      textDiv.style.setProperty('--total-scale-factor', String(viewport.scale));
-      textDiv.style.setProperty('--scale-factor', String(viewport.scale));
-      textDiv.style.setProperty('--scale-round-x', '1px');
-      textDiv.style.setProperty('--scale-round-y', '1px');
-      const textContent = await page.getTextContent();
-      if (cancelled) return;
-      textLayerInstance = new pdfjsLib.TextLayer({
-        textContentSource: textContent,
-        container: textDiv,
-        viewport,
-      });
-      try {
-        await textLayerInstance.render();
-        if (!cancelled) {
-          const endOfContent = document.createElement('div');
-          endOfContent.className = 'endOfContent';
-          textDiv.appendChild(endOfContent);
-        }
-      } catch {}
-    });
-
-    return () => {
-      cancelled = true;
-      try {
-        renderTask?.cancel();
-      } catch {}
-      try {
-        textLayerInstance?.cancel();
-      } catch {}
-    };
-  }, [pdfDoc, pageNum, scale]);
+}> = React.memo(({ pdfDoc, pageNum, firstPageSize, renderPage, scale, registerEl, onJumpToCode }) => {
+  const { attachPage, canvasRef, textLayerRef, pageSize } =
+    usePDFPage(pdfDoc, pageNum, firstPageSize, scale, renderPage, registerEl);
 
   const handleTextClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const sel = window.getSelection();
@@ -368,25 +299,30 @@ const CompiledPDFPage: React.FC<{
 
   return (
     <div
-      ref={containerRef}
-      style={{ width: dims.w, height: dims.h }}
+      ref={attachPage}
+      data-page-number={pageNum}
+      style={{ width: Math.round(pageSize.width * scale), height: Math.round(pageSize.height * scale) }}
       className="relative mx-auto bg-white shadow-sm border border-zinc-200/90 select-text"
     >
-      <canvas ref={canvasRef} className="block pointer-events-none" />
-      <div
-        ref={textLayerRef}
-        onMouseDown={() => {
-          textLayerRef.current?.classList.add('selecting');
-          const onUp = () => {
-            textLayerRef.current?.classList.remove('selecting');
-            window.removeEventListener('mouseup', onUp);
-          };
-          window.addEventListener('mouseup', onUp);
-        }}
-        onClick={handleTextClick}
-        title="Click text to jump to LaTeX source · Drag to select & copy"
-        className="textLayer latex-pdf-textlayer z-20"
-      />
+      {renderPage && (
+        <>
+          <canvas ref={canvasRef} className="block pointer-events-none" />
+          <div
+            ref={textLayerRef}
+            onMouseDown={() => {
+              textLayerRef.current?.classList.add('selecting');
+              const onUp = () => {
+                textLayerRef.current?.classList.remove('selecting');
+                window.removeEventListener('mouseup', onUp);
+              };
+              window.addEventListener('mouseup', onUp);
+            }}
+            onClick={handleTextClick}
+            title="Click text to jump to LaTeX source · Drag to select & copy"
+            className="textLayer latex-pdf-textlayer z-20"
+          />
+        </>
+      )}
     </div>
   );
 });
@@ -433,8 +369,9 @@ export const LatexWorkspace: React.FC<Props> = ({
   const [compileResult, setCompileResult] = useState<LatexCompileResult | null>(null);
   const [showLog, setShowLog] = useState(false);
   const [pdfVersion, setPdfVersion] = useState(0);
-  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
-  const [numPages, setNumPages] = useState(0);
+  const [pdf, setPdf] = useState<{ doc: pdfjsLib.PDFDocumentProxy; firstPageSize: PageSize } | null>(null);
+  const pdfDoc = pdf?.doc;
+  const numPages = pdfDoc?.numPages ?? 0;
   const [currentPage, setCurrentPage] = useState(1);
   const [pdfScale, setPdfScale] = useState(1.0);
   const [zoomMode, setZoomMode] = useState<'page-width' | 'custom'>('page-width');
@@ -550,10 +487,15 @@ export const LatexWorkspace: React.FC<Props> = ({
   };
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const highlightRef = useRef<HTMLPreElement | null>(null);
+  const highlightRef = useRef<HTMLDivElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
-  const previewContainerRef = useRef<HTMLDivElement | null>(null);
-  const pdfPageElsRef = useRef<Record<number, HTMLDivElement | null>>({});
+  const {
+    scrollContainerRef: previewContainerRef,
+    pageElsRef: pdfPageElsRef,
+    registerPageEl: registerPDFPageEl,
+    renderWindow,
+    trackScroll: handlePDFScroll,
+  } = usePDFViewport(pdfDoc, layoutMode !== 'editor', setCurrentPage);
 
   const dirty = content !== savedContent;
   const isImage = isImagePath(activeFile);
@@ -575,7 +517,6 @@ export const LatexWorkspace: React.FC<Props> = ({
     setActiveFile(main);
     setCompileResult(null);
     setShowLog(false);
-    setPdfVersion((v) => v + 1);
     refreshFiles();
   }, [doc.id]);
 
@@ -609,61 +550,55 @@ export const LatexWorkspace: React.FC<Props> = ({
     };
   }, [doc.id, activeFile, isImage, isPDF]);
 
-  // Load compiled PDF preview
+  // Switching between source files keeps the compiled preview and its scroll position.
+  const pdfRel = (isPDF ? activeFile : '') || compileResult?.pdfFile ||
+    (doc.mainFile || 'main.tex').replace(/\.tex$/i, '.pdf');
+
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     let task: pdfjsLib.PDFDocumentLoadingTask | null = null;
-    const pdfRel =
-      (isPDF ? activeFile : '') ||
-      compileResult?.pdfFile ||
-      (doc.mainFile || 'main.tex').replace(/\.tex$/i, '.pdf');
     const url = `/local-latex/${encodeURIComponent(doc.id)}/${pdfRel
       .split('/')
       .map(encodeURIComponent)
       .join('/')}?v=${pdfVersion}`;
 
-    fetch(url)
+    const pdfBytes = fetch(url, { signal: controller.signal })
       .then((resp) => {
         if (!resp.ok) throw new Error('no pdf yet');
         return resp.arrayBuffer();
-      })
-      .then((buf) => {
-        if (cancelled || buf.byteLength === 0) return;
-        task = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+      });
+    Promise.all([pdfBytes, loadPDFJS()])
+      .then(([buf, pdfjs]) => {
+        if (controller.signal.aborted) return;
+        task = pdfjs.getDocument({ data: new Uint8Array(buf) });
         return task.promise;
       })
-      .then((loaded) => {
-        if (cancelled || !loaded) return;
-        setPdfDoc(loaded);
-        setNumPages(loaded.numPages);
+      .then(async (loaded) => {
+        if (!loaded || controller.signal.aborted) return;
+        const first = await loaded.getPage(1);
+        if (controller.signal.aborted) return;
+        const { width, height } = first.getViewport({ scale: 1 });
+        setPdf({ doc: loaded, firstPageSize: { width, height } });
         setCurrentPage(1);
       })
       .catch(() => {
-        if (!cancelled) {
-          setPdfDoc(null);
-          setNumPages(0);
-        }
+        if (!controller.signal.aborted) setPdf(null);
       });
 
     return () => {
-      cancelled = true;
-      try {
-        task?.destroy();
-      } catch {}
+      controller.abort();
+      void task?.destroy().catch(() => {});
     };
-  }, [doc.id, doc.mainFile, pdfVersion, compileResult?.pdfFile, activeFile, isPDF]);
+  }, [doc.id, pdfVersion, pdfRel]);
 
   // Auto-fit PDF preview width
-  useEffect(() => {
-    if (!pdfDoc || zoomMode !== 'page-width' || layoutMode === 'editor') return;
+  React.useLayoutEffect(() => {
+    if (!pdf || zoomMode !== 'page-width' || layoutMode === 'editor') return;
     const container = previewContainerRef.current;
     if (!container) return;
-
-    let cancelled = false;
-    let baseWidth = 0;
-
+    const baseWidth = pdf.firstPageSize.width;
     const recalc = () => {
-      if (cancelled || baseWidth <= 0) return;
+      if (baseWidth <= 0) return;
       const avail = container.clientWidth - 16;
       if (avail > 150) {
         const next = Math.max(0.5, Math.min(5.0, Math.round((avail / baseWidth) * 100) / 100));
@@ -671,28 +606,18 @@ export const LatexWorkspace: React.FC<Props> = ({
       }
     };
 
-    pdfDoc
-      .getPage(1)
-      .then((page) => {
-        if (cancelled) return;
-        baseWidth = page.getViewport({ scale: 1 }).width;
-        recalc();
-        requestAnimationFrame(recalc);
-      })
-      .catch(() => {});
-
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    recalc();
+    let timer: ReturnType<typeof setTimeout>;
     const ro = new ResizeObserver(() => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(recalc, 50);
+      clearTimeout(timer);
+      timer = setTimeout(recalc, 80);
     });
     ro.observe(container);
     return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       ro.disconnect();
     };
-  }, [pdfDoc, zoomMode, layoutMode, splitPct, showSidebar]);
+  }, [pdf, zoomMode, layoutMode]);
 
   // Draggable splitter between Editor & PDF
   useEffect(() => {
@@ -997,30 +922,8 @@ export const LatexWorkspace: React.FC<Props> = ({
   const jumpToPDFPage = (pg: number) => {
     const clamped = Math.max(1, Math.min(numPages || 1, pg));
     setCurrentPage(clamped);
-    pdfPageElsRef.current[clamped]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    pdfPageElsRef.current.get(clamped)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
-
-  const handlePDFScroll = () => {
-    const container = previewContainerRef.current;
-    if (!container || numPages <= 0) return;
-    const mid = container.scrollTop + container.clientHeight * 0.3;
-    let best = 1;
-    let bestDist = Infinity;
-    for (let p = 1; p <= numPages; p++) {
-      const el = pdfPageElsRef.current[p];
-      if (!el) continue;
-      const dist = Math.abs(el.offsetTop - mid);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = p;
-      }
-    }
-    if (best !== currentPage) setCurrentPage(best);
-  };
-
-  const registerPDFPageEl = React.useCallback((pg: number, el: HTMLDivElement | null) => {
-    pdfPageElsRef.current[pg] = el;
-  }, []);
 
   const contentRef = useRef(content);
   contentRef.current = content;
@@ -1041,7 +944,9 @@ export const LatexWorkspace: React.FC<Props> = ({
     () => (activeFile.endsWith('.tex') ? parseOutlineTree(content) : { tree: [], total: 0 }),
     [content, activeFile]
   );
-  const highlightedHTML = useMemo(() => highlightLatexHTML(content, activeLine), [content, activeLine]);
+  const highlightedLines = useMemo(() => content.split('\n').map((line, index) => (
+    <LatexLine key={index} line={line} number={index + 1} active={index + 1 === activeLine} />
+  )), [content, activeLine]);
 
   const renderOutlineNodes = (nodes: OutlineItem[], depth: number): React.ReactNode => (
     <div className={depth > 0 ? 'ml-2.5 pl-2 border-l border-zinc-200/90 space-y-0.5 mt-0.5' : 'space-y-0.5'}>
@@ -1610,11 +1515,12 @@ export const LatexWorkspace: React.FC<Props> = ({
                     className="absolute inset-y-0 left-0 w-11 bg-[#fafafa] border-r border-zinc-200/80 pointer-events-none"
                   />
                   <div
-                    ref={highlightRef as any}
+                    ref={highlightRef}
                     aria-hidden
                     className="absolute inset-0 m-0 pl-14 pr-4 py-3 font-mono text-[12.5px] leading-[20px] whitespace-pre-wrap break-words overflow-hidden pointer-events-none text-zinc-900"
-                    dangerouslySetInnerHTML={{ __html: highlightedHTML }}
-                  />
+                  >
+                    {highlightedLines}
+                  </div>
                   <textarea
                     ref={textareaRef}
                     value={content}
@@ -1819,9 +1725,9 @@ export const LatexWorkspace: React.FC<Props> = ({
             <div
               ref={previewContainerRef}
               onScroll={handlePDFScroll}
-              className="flex-1 min-h-0 overflow-y-auto overflow-x-auto py-2 px-2 space-y-2.5"
+              className="relative flex-1 min-h-0 overflow-y-auto overflow-x-auto py-2 px-2 space-y-2.5"
             >
-              {!pdfDoc ? (
+              {!pdf ? (
                 <div className="h-full flex flex-col items-center justify-center text-center px-6 space-y-3">
                   <div className="text-xs text-zinc-500">
                     {compiling
@@ -1842,8 +1748,10 @@ export const LatexWorkspace: React.FC<Props> = ({
               ) : (
                 Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
                   <CompiledPDFPage
-                    key={pageNum}
-                    pdfDoc={pdfDoc}
+                    key={pdf.doc.loadingTask.docId + '-' + pageNum}
+                    pdfDoc={pdf.doc}
+                    firstPageSize={pdf.firstPageSize}
+                    renderPage={renderWindow.has(pageNum)}
                     pageNum={pageNum}
                     scale={pdfScale}
                     registerEl={registerPDFPageEl}

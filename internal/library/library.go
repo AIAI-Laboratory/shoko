@@ -1,12 +1,14 @@
 package library
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,8 +20,11 @@ import (
 )
 
 type Manager struct {
-	mu      sync.RWMutex
-	dataDir string
+	mu             sync.RWMutex
+	dataDir        string
+	indexFile      os.FileInfo
+	index          models.LibraryIndex
+	paperPositions map[string]int
 }
 
 func NewManager(dataDir string) (*Manager, error) {
@@ -32,8 +37,9 @@ func NewManager(dataDir string) (*Manager, error) {
 
 func (m *Manager) SetDataDir(dataDir string) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.dataDir = dataDir
-	m.mu.Unlock()
+	m.indexFile = nil
 	return m.ensureDirs()
 }
 
@@ -67,9 +73,22 @@ func nowISO() string {
 }
 
 func (m *Manager) LoadIndex() (models.LibraryIndex, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.loadIndexUnlocked()
+}
+
+func (m *Manager) PaperBibTeX(id string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.refreshIndexLocked(); err != nil {
+		return "", err
+	}
+	position, ok := m.paperPositions[id]
+	if !ok {
+		return "", fmt.Errorf("paper not found")
+	}
+	return FormatBibTeX(m.index.Papers[position]), nil
 }
 
 func (m *Manager) SaveIndex(idx models.LibraryIndex) error {
@@ -85,19 +104,44 @@ func (m *Manager) SaveIndex(idx models.LibraryIndex) error {
 }
 
 func (m *Manager) loadIndexUnlocked() (models.LibraryIndex, error) {
+	if err := m.refreshIndexLocked(); err != nil {
+		return models.LibraryIndex{}, err
+	}
+	// Callers edit their copy before saving, including the nested tag slices.
+	idx := models.LibraryIndex{
+		Folders: slices.Clone(m.index.Folders),
+		Papers:  slices.Clone(m.index.Papers),
+	}
+	for i := range idx.Papers {
+		idx.Papers[i].Tags = slices.Clone(idx.Papers[i].Tags)
+	}
+	return idx, nil
+}
+
+func (m *Manager) refreshIndexLocked() error {
 	idx := models.LibraryIndex{
 		Folders: []models.LibraryFolder{},
 		Papers:  []models.LibraryPaper{},
 	}
-	raw, err := os.ReadFile(m.indexPath())
+	path := m.indexPath()
+	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return idx, nil
+			m.indexFile, m.index, m.paperPositions = nil, idx, nil
+			return nil
 		}
-		return idx, err
+		return err
+	}
+	if prev := m.indexFile; prev != nil && os.SameFile(prev, info) &&
+		info.Size() == prev.Size() && info.ModTime().Equal(prev.ModTime()) {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
 	}
 	if err := yaml.Unmarshal(raw, &idx); err != nil {
-		return idx, err
+		return err
 	}
 	if idx.Folders == nil {
 		idx.Folders = []models.LibraryFolder{}
@@ -105,12 +149,18 @@ func (m *Manager) loadIndexUnlocked() (models.LibraryIndex, error) {
 	if idx.Papers == nil {
 		idx.Papers = []models.LibraryPaper{}
 	}
+	positions := make(map[string]int, len(idx.Papers))
 	for i := range idx.Papers {
+		id := idx.Papers[i].ID
+		if _, exists := positions[id]; !exists {
+			positions[id] = i
+		}
 		if idx.Papers[i].Tags == nil {
 			idx.Papers[i].Tags = []string{}
 		}
 	}
-	return idx, nil
+	m.indexFile, m.index, m.paperPositions = info, idx, positions
+	return nil
 }
 
 func (m *Manager) saveIndexUnlocked(idx models.LibraryIndex) error {
@@ -124,6 +174,7 @@ func (m *Manager) saveIndexUnlocked(idx models.LibraryIndex) error {
 	if err != nil {
 		return err
 	}
+	m.indexFile = nil
 	return os.WriteFile(m.indexPath(), data, 0o644)
 }
 
@@ -138,6 +189,24 @@ func (m *Manager) SaveFolders(folders []models.LibraryFolder) ([]models.LibraryF
 	if folders == nil {
 		folders = []models.LibraryFolder{}
 	}
+	// Removing a collection and moving its papers is one index update.
+	removed := make(map[string]bool)
+	for _, old := range idx.Folders {
+		removed[old.ID] = true
+	}
+	for _, folder := range folders {
+		delete(removed, folder.ID)
+	}
+	if len(removed) > 0 {
+		now := nowISO()
+		for i := range idx.Papers {
+			if removed[idx.Papers[i].FolderID] {
+				idx.Papers[i].FolderID = ""
+				idx.Papers[i].UpdatedAt = now
+			}
+		}
+		sortPapers(idx.Papers)
+	}
 	idx.Folders = folders
 	if err := m.saveIndexUnlocked(idx); err != nil {
 		return nil, err
@@ -145,17 +214,9 @@ func (m *Manager) SaveFolders(folders []models.LibraryFolder) ([]models.LibraryF
 	return idx.Folders, nil
 }
 
-func (m *Manager) UpsertPaper(p models.LibraryPaper) (models.LibraryPaper, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	idx, err := m.loadIndexUnlocked()
-	if err != nil {
-		return p, err
-	}
-	now := nowISO()
+func preparePaper(p models.LibraryPaper, now string) models.LibraryPaper {
 	if p.ID == "" {
-		p.ID = fmt.Sprintf("lib-%d", time.Now().UnixNano()/1e6)
+		p.ID = "lib-" + rand.Text()
 	}
 	if p.ItemType == "" {
 		p.ItemType = "article"
@@ -170,6 +231,62 @@ func (m *Manager) UpsertPaper(p models.LibraryPaper) (models.LibraryPaper, error
 		p.AddedAt = now
 	}
 	p.UpdatedAt = now
+	return p
+}
+
+func sortPapers(papers []models.LibraryPaper) {
+	sort.SliceStable(papers, func(i, j int) bool {
+		return papers[i].UpdatedAt > papers[j].UpdatedAt
+	})
+}
+
+func (m *Manager) ImportBibTeX(raw, folderID string) (int, error) {
+	parsed := ParseBibTeX(raw)
+	if len(parsed) == 0 {
+		return 0, fmt.Errorf("no valid BibTeX entries found")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	idx, err := m.loadIndexUnlocked()
+	if err != nil {
+		return 0, err
+	}
+	seen := make(map[string]bool, len(idx.Papers))
+	for _, paper := range idx.Papers {
+		seen[strings.ToLower(paper.CiteKey)] = true
+	}
+	now := nowISO()
+	added := make([]models.LibraryPaper, 0, len(parsed))
+	for _, paper := range parsed {
+		key := strings.ToLower(paper.CiteKey)
+		if key != "" && seen[key] {
+			continue
+		}
+		seen[key] = true
+		paper.FolderID = folderID
+		added = append(added, preparePaper(paper, now))
+	}
+	if len(added) == 0 {
+		return 0, nil
+	}
+	// Match the ordering of successive inserts at the front of the library.
+	slices.Reverse(added)
+	idx.Papers = append(added, idx.Papers...)
+	sortPapers(idx.Papers)
+	if err := m.saveIndexUnlocked(idx); err != nil {
+		return 0, err
+	}
+	return len(added), nil
+}
+
+func (m *Manager) UpsertPaper(p models.LibraryPaper) (models.LibraryPaper, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	idx, err := m.loadIndexUnlocked()
+	if err != nil {
+		return p, err
+	}
+	p = preparePaper(p, nowISO())
 
 	found := false
 	for i := range idx.Papers {
@@ -186,9 +303,7 @@ func (m *Manager) UpsertPaper(p models.LibraryPaper) (models.LibraryPaper, error
 		idx.Papers = append([]models.LibraryPaper{p}, idx.Papers...)
 	}
 
-	sort.SliceStable(idx.Papers, func(i, j int) bool {
-		return idx.Papers[i].UpdatedAt > idx.Papers[j].UpdatedAt
-	})
+	sortPapers(idx.Papers)
 
 	if err := m.saveIndexUnlocked(idx); err != nil {
 		return p, err

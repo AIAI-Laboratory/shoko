@@ -3,11 +3,72 @@ package library
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"Shoko/internal/models"
 )
+
+func TestBatchImportAndIndexRefresh(t *testing.T) {
+	mgr, err := NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.SaveFolders([]models.LibraryFolder{{ID: "research"}}); err != nil {
+		t.Fatal(err)
+	}
+	raw := `@article{First, title={One}}
+@article{first, title={Duplicate}}
+@article{Second, title={Two}}`
+	for _, want := range []int{2, 0} {
+		if n, err := mgr.ImportBibTeX(raw, "research"); err != nil || n != want {
+			t.Fatalf("imported %d, want %d, err=%v", n, want, err)
+		}
+	}
+	idx, err := mgr.LoadIndex()
+	if err != nil || len(idx.Papers) != 2 || idx.Papers[0].ID == idx.Papers[1].ID {
+		t.Fatalf("unexpected papers: %+v, err=%v", idx.Papers, err)
+	}
+	id := idx.Papers[0].ID
+	if idx.Papers[0].Title != "Two" || idx.Papers[0].FolderID != "research" {
+		t.Fatalf("unexpected paper: %+v", idx.Papers[0])
+	}
+	idx.Papers[0].Tags = []string{"original"}
+	if err := mgr.SaveIndex(idx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := mgr.LoadIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Papers[0].Tags[0] = "unsaved"
+	snapshot.Papers[0].Title = "unsaved"
+	snapshot.Folders[0].ID = "unsaved"
+	if _, err := mgr.SaveFolders(nil); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := mgr.LoadIndex()
+	if err != nil || len(updated.Papers) != 2 || updated.Papers[0].Tags[0] != "original" ||
+		updated.Papers[0].Title != "Two" || updated.Papers[0].FolderID != "" || updated.Papers[1].FolderID != "" {
+		t.Fatalf("unexpected result after removing folder: %+v, err=%v", updated, err)
+	}
+	if bib, err := mgr.PaperBibTeX(id); err != nil || !strings.Contains(bib, "Two") {
+		t.Fatalf("cached BibTeX: %q, err=%v", bib, err)
+	}
+	if err := os.WriteFile(mgr.indexPath(), []byte("papers: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.PaperBibTeX(id); err == nil {
+		t.Fatal("lookup returned a stale paper after external edit")
+	}
+	if err := os.WriteFile(mgr.indexPath(), []byte("papers: ["), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.ImportBibTeX(raw, ""); err == nil {
+		t.Fatal("import should reject a malformed index")
+	}
+}
 
 func TestLibraryStorePDFAndBibTeX(t *testing.T) {
 	mgr, err := NewManager(t.TempDir())

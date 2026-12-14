@@ -195,6 +195,7 @@ export interface ProjectBundle {
   baselines: Baseline[];
   experiments: Experiment[];
   drafts: Draft[];
+  matrix?: ComparisonMatrix;
 }
 
 export interface MatrixCell {

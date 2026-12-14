@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import * as pdfjsLib from 'pdfjs-dist';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import {
   ArrowLeft,
@@ -31,16 +30,13 @@ import {
 } from '../../wailsjs/go/main/App';
 import { useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import { useConfirm } from './ConfirmProvider';
-import { fetchPDFBytes } from '../utils/pdfLoader';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url
-).toString();
+import { type PageSize, usePDFPage, usePDFViewport } from '../hooks/usePDFPages';
+import { fetchPDFBytes, loadPDFJS, type pdfjsLib } from '../utils/pdfLoader';
 
 interface Props {
   paper: LibraryPaper;
   embedded?: boolean;
+  active?: boolean;
   onPaperUpdated: (updated: LibraryPaper) => void;
   onClose: () => void;
 }
@@ -157,7 +153,9 @@ function computeNormalizedRects(range: Range, pageEl: HTMLElement): HighlightRec
 interface SinglePageProps {
   pdfDoc: pdfjsLib.PDFDocumentProxy;
   pageNum: number;
+  firstPageSize: PageSize;
   scale: number;
+  renderPage: boolean;
   highlights: LibraryHighlight[];
   liveRects: HighlightRect[];
   liveKind: 'none' | 'highlight' | 'underline';
@@ -173,7 +171,9 @@ const EMPTY_RECTS: HighlightRect[] = [];
 const PDFPageCard: React.FC<SinglePageProps> = React.memo(({
   pdfDoc,
   pageNum,
+  firstPageSize,
   scale,
+  renderPage,
   highlights,
   liveRects,
   liveKind,
@@ -182,204 +182,106 @@ const PDFPageCard: React.FC<SinglePageProps> = React.memo(({
   onHighlightClick,
   registerPageEl,
 }) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const textLayerRef = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(pageNum <= 3);
-  const [dims, setDims] = useState<{ w: number; h: number }>({
-    w: Math.round(612 * scale),
-    h: Math.round(792 * scale),
-  });
-
-  useEffect(() => {
-    registerPageEl(pageNum, containerRef.current);
-    return () => registerPageEl(pageNum, null);
-  }, [pageNum]);
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const obs = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setVisible(true);
-          }
-        }
-      },
-      { rootMargin: '900px 0px' }
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let renderTask: pdfjsLib.RenderTask | null = null;
-    let textLayerInstance: pdfjsLib.TextLayer | null = null;
-
-    pdfDoc.getPage(pageNum).then(async (page) => {
-      if (cancelled) return;
-      const viewport = page.getViewport({ scale });
-      setDims({ w: Math.round(viewport.width), h: Math.round(viewport.height) });
-
-      if (!visible) return;
-      const canvas = canvasRef.current;
-      const textDiv = textLayerRef.current;
-      if (!canvas || !textDiv) return;
-
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.floor(viewport.width * dpr);
-      canvas.height = Math.floor(viewport.height * dpr);
-      canvas.style.width = `${Math.floor(viewport.width)}px`;
-      canvas.style.height = `${Math.floor(viewport.height)}px`;
-
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      renderTask = page.render({
-        canvasContext: ctx,
-        canvas,
-        viewport,
-        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-      });
-
-      try {
-        await renderTask.promise;
-      } catch {
-        return;
-      }
-      if (cancelled) return;
-
-      textDiv.innerHTML = '';
-      textDiv.style.setProperty('--total-scale-factor', String(viewport.scale));
-      textDiv.style.setProperty('--scale-factor', String(viewport.scale));
-      textDiv.style.setProperty('--scale-round-x', '1px');
-      textDiv.style.setProperty('--scale-round-y', '1px');
-      const textContent = await page.getTextContent();
-      if (cancelled) return;
-      textLayerInstance = new pdfjsLib.TextLayer({
-        textContentSource: textContent,
-        container: textDiv,
-        viewport,
-      });
-      try {
-        await textLayerInstance.render();
-        if (!cancelled) {
-          // Official PDF.js anti-jump element: prevents selection jumping when dragging across line gaps
-          const endOfContent = document.createElement('div');
-          endOfContent.className = 'endOfContent';
-          textDiv.appendChild(endOfContent);
-        }
-      } catch {
-        // ignore cancelled render
-      }
-    });
-
-    return () => {
-      cancelled = true;
-      try {
-        renderTask?.cancel();
-      } catch {}
-      try {
-        textLayerInstance?.cancel();
-      } catch {}
-    };
-  }, [pdfDoc, pageNum, scale, visible]);
+  const { attachPage, containerRef, canvasRef, textLayerRef, pageSize } =
+    usePDFPage(pdfDoc, pageNum, firstPageSize, scale, renderPage, registerPageEl);
 
   return (
     <div
-      ref={containerRef}
+      ref={attachPage}
       data-page-number={pageNum}
-      style={{ width: dims.w, height: dims.h }}
+      style={{ width: Math.round(pageSize.width * scale), height: Math.round(pageSize.height * scale) }}
       className="relative mx-auto bg-white shadow-sm border border-zinc-200/90 select-text"
     >
-      <canvas ref={canvasRef} className="block pointer-events-none" />
+      {renderPage && (
+        <>
+          <canvas ref={canvasRef} className="block pointer-events-none" />
 
-      {/* Highlight & Underline Overlay Layer */}
-      <div className="absolute inset-0 pointer-events-none z-10">
-        {highlights.map((hl) =>
-          (hl.rects || []).map((r, idx) => {
-            const isUnderline = hl.kind === 'underline';
-            return (
+          {/* Highlight & Underline Overlay Layer */}
+          <div className="absolute inset-0 pointer-events-none z-10">
+            {highlights.map((hl) =>
+              (hl.rects || []).map((r, idx) => {
+                const isUnderline = hl.kind === 'underline';
+                return (
+                  <div
+                    key={`${hl.id}-${idx}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onHighlightClick(hl);
+                    }}
+                    style={{
+                      left: `${r.x * 100}%`,
+                      top: `${r.y * 100}%`,
+                      width: `${r.w * 100}%`,
+                      height: `${r.h * 100}%`,
+                      backgroundColor: isUnderline ? 'transparent' : getOverlayColor(hl.color),
+                      borderBottom: isUnderline ? `2px solid ${getUnderlineColor(hl.color)}` : undefined,
+                    }}
+                    className={`absolute rounded-[2px] pointer-events-auto cursor-pointer transition ${
+                      activeHighlightId === hl.id ? 'ring-1 ring-blue-500/85' : ''
+                    }`}
+                    title={hl.comment || `${hl.text} (Click then press Delete to remove)`}
+                  />
+                );
+              })
+            )}
+
+            {/* Live Continuous Selection Preview (replaces jagged word-by-word native ::selection) */}
+            {liveRects.map((r, idx) => (
               <div
-                key={`${hl.id}-${idx}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onHighlightClick(hl);
-                }}
+                key={`live-${idx}`}
                 style={{
                   left: `${r.x * 100}%`,
                   top: `${r.y * 100}%`,
                   width: `${r.w * 100}%`,
                   height: `${r.h * 100}%`,
-                  backgroundColor: isUnderline ? 'transparent' : getOverlayColor(hl.color),
-                  borderBottom: isUnderline ? `2px solid ${getUnderlineColor(hl.color)}` : undefined,
+                  backgroundColor:
+                    liveKind === 'underline'
+                      ? 'transparent'
+                      : liveKind === 'highlight'
+                      ? getOverlayColor(liveColor)
+                      : 'rgba(59, 130, 246, 0.22)',
+                  borderBottom:
+                    liveKind === 'underline'
+                      ? `2px solid ${getUnderlineColor(liveColor)}`
+                      : undefined,
                 }}
-                className={`absolute rounded-[2px] pointer-events-auto cursor-pointer transition ${
-                  activeHighlightId === hl.id ? 'ring-1 ring-blue-500/85' : ''
-                }`}
-                title={hl.comment || `${hl.text} (Click then press Delete to remove)`}
+                className="absolute rounded-[2px] pointer-events-none"
               />
-            );
-          })
-        )}
+            ))}
+          </div>
 
-        {/* Live Continuous Selection Preview (replaces jagged word-by-word native ::selection) */}
-        {liveRects.map((r, idx) => (
+          {/* PDF.js Selectable Text Layer */}
           <div
-            key={`live-${idx}`}
-            style={{
-              left: `${r.x * 100}%`,
-              top: `${r.y * 100}%`,
-              width: `${r.w * 100}%`,
-              height: `${r.h * 100}%`,
-              backgroundColor:
-                liveKind === 'underline'
-                  ? 'transparent'
-                  : liveKind === 'highlight'
-                  ? getOverlayColor(liveColor)
-                  : 'rgba(59, 130, 246, 0.22)',
-              borderBottom:
-                liveKind === 'underline'
-                  ? `2px solid ${getUnderlineColor(liveColor)}`
-                  : undefined,
+            ref={textLayerRef}
+            onMouseDown={() => {
+              textLayerRef.current?.classList.add('selecting');
+              const onUp = () => {
+                textLayerRef.current?.classList.remove('selecting');
+                window.removeEventListener('mouseup', onUp);
+              };
+              window.addEventListener('mouseup', onUp);
             }}
-            className="absolute rounded-[2px] pointer-events-none"
+            onClick={(e) => {
+              const sel = window.getSelection();
+              if (sel && !sel.isCollapsed) return;
+              const box = containerRef.current?.getBoundingClientRect();
+              if (!box || box.width <= 0 || box.height <= 0) return;
+              const nx = (e.clientX - box.left) / box.width;
+              const ny = (e.clientY - box.top) / box.height;
+              const hit = highlights.find((hl) =>
+                (hl.rects || []).some(
+                  (r) => nx >= r.x && nx <= r.x + r.w && ny >= r.y && ny <= r.y + r.h
+                )
+              );
+              if (hit) {
+                e.stopPropagation();
+                onHighlightClick(hit);
+              }
+            }}
+            className="textLayer z-20"
           />
-        ))}
-      </div>
-
-      {/* PDF.js Selectable Text Layer */}
-      <div
-        ref={textLayerRef}
-        onMouseDown={() => {
-          textLayerRef.current?.classList.add('selecting');
-          const onUp = () => {
-            textLayerRef.current?.classList.remove('selecting');
-            window.removeEventListener('mouseup', onUp);
-          };
-          window.addEventListener('mouseup', onUp);
-        }}
-        onClick={(e) => {
-          const sel = window.getSelection();
-          if (sel && !sel.isCollapsed) return;
-          const box = containerRef.current?.getBoundingClientRect();
-          if (!box || box.width <= 0 || box.height <= 0) return;
-          const nx = (e.clientX - box.left) / box.width;
-          const ny = (e.clientY - box.top) / box.height;
-          const hit = highlights.find((hl) =>
-            (hl.rects || []).some(
-              (r) => nx >= r.x && nx <= r.x + r.w && ny >= r.y && ny <= r.y + r.h
-            )
-          );
-          if (hit) {
-            e.stopPropagation();
-            onHighlightClick(hit);
-          }
-        }}
-        className="textLayer z-20"
-      />
+        </>
+      )}
 
       <div className="absolute bottom-1.5 right-2.5 text-[10px] font-mono text-zinc-400 pointer-events-none select-none">
         {pageNum}
@@ -388,14 +290,16 @@ const PDFPageCard: React.FC<SinglePageProps> = React.memo(({
   );
 });
 
-export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdated, onClose }) => {
+export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true, onPaperUpdated, onClose }) => {
   const confirm = useConfirm();
   useEscapeDismiss(!embedded, onClose);
 
-  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
-  const [numPages, setNumPages] = useState(0);
+  const [pdf, setPdf] = useState<{ doc: pdfjsLib.PDFDocumentProxy; firstPageSize: PageSize } | null>(null);
+  const pdfDoc = pdf?.doc;
+  const numPages = pdfDoc?.numPages ?? 0;
   const [currentPage, setCurrentPage] = useState(1);
   const [zoomMode, setZoomMode] = useState<'page-width' | 'custom'>('page-width');
+  const [fitPageWidth, setFitPageWidth] = useState<number | null>(null);
   const [scale, setScale] = useState(1.45);
   const [pdfError, setPdfError] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -432,8 +336,8 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
   const [dirtySummary, setDirtySummary] = useState(false);
   const [copiedMode, setCopiedMode] = useState('');
 
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const pageElsRef = useRef<Record<number, HTMLDivElement | null>>({});
+  const { scrollContainerRef, pageElsRef, registerPageEl, renderWindow, trackScroll } =
+    usePDFViewport(pdfDoc, active, setCurrentPage);
 
   // Load highlights & BibTeX preview
   useEffect(() => {
@@ -447,26 +351,27 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
 
   // Load PDF document from /local-pdf/<pdfFile> on main thread (avoids WKWebView worker fetch aborts)
   useEffect(() => {
-    if (!paper.pdfFile) {
-      setPdfDoc(null);
-      setNumPages(0);
-      setPdfError('');
-      return;
-    }
+    setPdf(null);
+    setPdfError('');
+    setFitPageWidth(null);
+    if (!paper.pdfFile) return;
+
     let cancelled = false;
     let task: pdfjsLib.PDFDocumentLoadingTask | null = null;
-    setPdfError('');
 
-    fetchPDFBytes(paper.pdfFile, paper.updatedAt)
-      .then((data) => {
+    const controller = new AbortController();
+    Promise.all([fetchPDFBytes(paper.pdfFile, paper.updatedAt, controller.signal), loadPDFJS()])
+      .then(([data, pdfjs]) => {
         if (cancelled) return;
-        task = pdfjsLib.getDocument({ data });
+        task = pdfjs.getDocument({ data });
         return task.promise;
       })
-      .then((doc) => {
+      .then(async (doc) => {
         if (cancelled || !doc) return;
-        setPdfDoc(doc);
-        setNumPages(doc.numPages);
+        const firstPage = await doc.getPage(1);
+        if (cancelled) return;
+        const { width, height } = firstPage.getViewport({ scale: 1 });
+        setPdf({ doc, firstPageSize: { width, height } });
         setCurrentPage(1);
       })
       .catch((err) => {
@@ -475,41 +380,27 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
       });
 
     return () => {
+      controller.abort();
       cancelled = true;
-      try {
-        task?.destroy();
-      } catch {}
+      void task?.destroy().catch(() => {});
     };
   }, [paper.pdfFile, paper.updatedAt]);
 
-  // Default to Zoom to Page Width (auto-recomputes on PDF load, resize, or panel toggle)
-  useEffect(() => {
-    if (!pdfDoc || zoomMode !== 'page-width') return;
+  // Fit before the observer starts painting pages at the initial scale.
+  useLayoutEffect(() => {
+    if (!active || !pdf || zoomMode !== 'page-width') return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
-    let cancelled = false;
-    let baseWidth = 0;
-
+    const baseWidth = fitPageWidth ?? pdf.firstPageSize.width;
     const recalc = () => {
-      if (cancelled || baseWidth <= 0) return;
       const avail = container.clientWidth - 18;
-      if (avail > 150) {
+      if (avail > 150 && baseWidth > 0) {
         const next = Math.max(0.5, Math.min(5.0, Math.round((avail / baseWidth) * 100) / 100));
-        setScale((prev) => (Math.abs(prev - next) > 0.01 ? next : prev));
+        setScale(next);
       }
     };
-
-    pdfDoc
-      .getPage(1)
-      .then((page) => {
-        if (cancelled) return;
-        baseWidth = page.getViewport({ scale: 1 }).width;
-        recalc();
-        requestAnimationFrame(recalc);
-      })
-      .catch(() => {});
-
+    recalc();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const ro = new ResizeObserver(() => {
       if (timer) clearTimeout(timer);
@@ -517,11 +408,10 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
     });
     ro.observe(container);
     return () => {
-      cancelled = true;
       if (timer) clearTimeout(timer);
       ro.disconnect();
     };
-  }, [pdfDoc, zoomMode, showRightPanel]);
+  }, [active, pdf, zoomMode, fitPageWidth]);
 
   const persistHighlights = async (next: LibraryHighlight[]) => {
     setHighlights(next);
@@ -530,7 +420,7 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
 
   // Press Delete / Backspace to delete the currently selected highlight or underline (Zotero 7 style)
   useEffect(() => {
-    if (!activeHlId) return;
+    if (!active || !activeHlId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Backspace' && e.key !== 'Delete') return;
       const el = document.activeElement;
@@ -554,10 +444,15 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeHlId, paper.id]);
+  }, [active, activeHlId, paper.id]);
 
   // Render continuous line-merged selection preview in real time while dragging (Zotero 7 style)
   useEffect(() => {
+    if (!active) {
+      setLiveSel(null);
+      setSelPopup(null);
+      return;
+    }
     let rafId = 0;
     const onSelectionChange = () => {
       if (rafId) cancelAnimationFrame(rafId);
@@ -596,7 +491,7 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
       if (rafId) cancelAnimationFrame(rafId);
       document.removeEventListener('selectionchange', onSelectionChange);
     };
-  }, []);
+  }, [active]);
 
   const handleViewerMouseUp = () => {
     const sel = window.getSelection();
@@ -723,7 +618,7 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
 
   const scrollToHighlight = (hl: LibraryHighlight) => {
     setActiveHlId(hl.id);
-    const pageEl = pageElsRef.current[hl.page];
+    const pageEl = pageElsRef.current.get(hl.page);
     const scroller = scrollContainerRef.current;
     if (!pageEl || !scroller) return;
     const yOffset = hl.rects && hl.rects.length > 0 ? hl.rects[0].y * pageEl.clientHeight : 0;
@@ -735,22 +630,13 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
   const jumpToPage = (p: number) => {
     const clamped = Math.max(1, Math.min(numPages || 1, p));
     setCurrentPage(clamped);
-    const pageEl = pageElsRef.current[clamped];
+    const pageEl = pageElsRef.current.get(clamped);
     pageEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleViewerScroll = () => {
     if (selPopup) setSelPopup(null);
-    const scroller = scrollContainerRef.current;
-    if (!scroller) return;
-    const mid = scroller.scrollTop + scroller.clientHeight * 0.35;
-    for (let p = 1; p <= numPages; p++) {
-      const el = pageElsRef.current[p];
-      if (el && el.offsetTop + el.clientHeight >= mid) {
-        if (p !== currentPage) setCurrentPage(p);
-        break;
-      }
-    }
+    trackScroll();
   };
 
   const handleAttachDialog = async () => {
@@ -802,10 +688,6 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
     setTimeout(() => setCopiedMode(''), 1500);
   };
 
-  const registerPageEl = useCallback((pageNum: number, el: HTMLDivElement | null) => {
-    pageElsRef.current[pageNum] = el;
-  }, []);
-
   const handleHighlightClick = useCallback((hl: LibraryHighlight) => {
     setActiveHlId(hl.id);
     setSideTab('notes');
@@ -834,16 +716,12 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
   );
 
   const handleFitWidth = async () => {
-    setZoomMode('page-width');
-    if (!pdfDoc || !scrollContainerRef.current) return;
+    if (!pdfDoc) return;
     try {
-      const page = await pdfDoc.getPage(currentPage || 1);
-      const base = page.getViewport({ scale: 1 });
-      const avail = scrollContainerRef.current.clientWidth - 18;
-      if (avail > 150 && base.width > 0) {
-        const next = Math.max(0.5, Math.min(5.0, Math.round((avail / base.width) * 100) / 100));
-        setScale(next);
-      }
+      const page = await pdfDoc.getPage(currentPage);
+      if (pdfDoc.loadingTask.destroyed) return;
+      setFitPageWidth(page.getViewport({ scale: 1 }).width);
+      setZoomMode('page-width');
     } catch {}
   };
 
@@ -1072,18 +950,20 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, onPaperUpdate
             </div>
           ) : pdfError ? (
             <div className="p-6 text-center text-xs text-red-600">{pdfError}</div>
-          ) : !pdfDoc ? (
+          ) : !pdf ? (
             <div className="h-full flex items-center justify-center text-xs text-zinc-500">
               Loading PDF...
             </div>
           ) : (
-            <div className="space-y-5">
+            <div key={pdf.doc.loadingTask.docId} className="space-y-5">
               {Array.from({ length: numPages }, (_, i) => i + 1).map((pageNum) => (
                 <PDFPageCard
                   key={pageNum}
-                  pdfDoc={pdfDoc}
+                  pdfDoc={pdf.doc}
                   pageNum={pageNum}
+                  firstPageSize={pdf.firstPageSize}
                   scale={scale}
+                  renderPage={active && renderWindow.has(pageNum)}
                   highlights={highlightsByPage.get(pageNum) || EMPTY_HIGHLIGHTS}
                   liveRects={liveSel?.page === pageNum ? liveSel.rects : EMPTY_RECTS}
                   liveKind={toolMode}

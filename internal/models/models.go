@@ -197,6 +197,7 @@ type ProjectBundle struct {
 	Baselines   []Baseline         `json:"baselines"`
 	Experiments []Experiment       `json:"experiments"`
 	Drafts      []Draft            `json:"drafts"`
+	Matrix      *ComparisonMatrix  `json:"matrix,omitempty" yaml:"-"`
 }
 
 // Comparison Matrix types (computed)

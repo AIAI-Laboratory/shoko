@@ -916,6 +916,7 @@ export namespace models {
 	    baselines: Baseline[];
 	    experiments: Experiment[];
 	    drafts: Draft[];
+	    matrix?: ComparisonMatrix;
 	
 	    static createFrom(source: any = {}) {
 	        return new ProjectBundle(source);
@@ -929,6 +930,7 @@ export namespace models {
 	        this.baselines = this.convertValues(source["baselines"], Baseline);
 	        this.experiments = this.convertValues(source["experiments"], Experiment);
 	        this.drafts = this.convertValues(source["drafts"], Draft);
+	        this.matrix = this.convertValues(source["matrix"], ComparisonMatrix);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

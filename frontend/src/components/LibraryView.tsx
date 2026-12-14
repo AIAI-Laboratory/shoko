@@ -84,6 +84,191 @@ function formatShortCreator(authors: string): string {
   return `${lastName(parts[0])} et al.`;
 }
 
+interface PaperTableProps {
+  papers: LibraryPaper[];
+  selectedPaperId: string | null;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
+  sortKey: SortKey;
+  sortAsc: boolean;
+  toggleSort: (key: SortKey) => void;
+}
+
+function PaperTable({ papers, selectedPaperId, onSelect, onOpen, sortKey, sortAsc, toggleSort }: PaperTableProps) {
+  const viewport = React.useRef<HTMLDivElement>(null);
+  const [topRow, setTopRow] = useState(0);
+  const [rowHeight, setRowHeight] = useState(28);
+  const [height, setHeight] = useState(840);
+
+  // The app's zoom shortcuts change the root font size and thus the table's row height.
+  React.useLayoutEffect(() => {
+    const container = viewport.current;
+    if (!container) return;
+    const measure = () => {
+      if (!container.clientHeight) return;
+      setHeight(container.clientHeight);
+      const measured = container.querySelector('tr[aria-rowindex]')?.getBoundingClientRect().height;
+      if (measured) {
+        setRowHeight(measured);
+        setTopRow(Math.floor(container.scrollTop / measured));
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    const header = container.querySelector('thead');
+    if (header) observer.observe(header);
+    return () => observer.disconnect();
+  }, [papers]);
+
+  const overscan = 8;
+  const visibleCount = Math.ceil(height / rowHeight);
+  const first = Math.max(0, Math.min(topRow, papers.length - visibleCount));
+  const start = Math.max(0, first - overscan);
+  const end = Math.min(papers.length, first + visibleCount + overscan);
+  return (
+    <div
+      ref={viewport}
+      className="flex-1 overflow-y-auto min-w-0 select-none"
+      onScroll={(event) => setTopRow(Math.floor(event.currentTarget.scrollTop / rowHeight))}
+    >
+      <table aria-rowcount={papers.length + 1} className="w-full text-[12.5px] border-collapse table-fixed">
+        <thead className="sticky top-0 z-10 bg-white border-b border-zinc-200 text-left text-[11px] font-medium text-zinc-500">
+          <tr>
+            <th
+              onClick={() => toggleSort('title')}
+              className="py-1.5 pl-3 pr-2 cursor-pointer hover:text-zinc-900 border-r border-zinc-100"
+            >
+              <span className="inline-flex items-center gap-1">
+                Title
+                {sortKey === 'title' &&
+                  (sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
+              </span>
+            </th>
+            <th
+              onClick={() => toggleSort('authors')}
+              className="py-1.5 px-2 w-36 cursor-pointer hover:text-zinc-900 border-r border-zinc-100"
+            >
+              <span className="inline-flex items-center gap-1">
+                Creator
+                {sortKey === 'authors' &&
+                  (sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
+              </span>
+            </th>
+            <th
+              onClick={() => toggleSort('year')}
+              className="py-1.5 px-2 w-16 cursor-pointer hover:text-zinc-900 border-r border-zinc-100"
+            >
+              <span className="inline-flex items-center gap-1">
+                Year
+                {sortKey === 'year' &&
+                  (sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
+              </span>
+            </th>
+            <th
+              onClick={() => toggleSort('venue')}
+              className="py-1.5 px-2 w-36 cursor-pointer hover:text-zinc-900 border-r border-zinc-100"
+            >
+              <span className="inline-flex items-center gap-1">
+                Publisher
+                {sortKey === 'venue' &&
+                  (sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
+              </span>
+            </th>
+            <th className="py-1.5 px-2 w-9 text-center" title="PDF Attachment">
+              <Paperclip className="w-3 h-3 mx-auto text-zinc-400" />
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {start > 0 && (
+            <tr aria-hidden="true" style={{ height: start * rowHeight }}><td colSpan={5} /></tr>
+          )}
+          {papers.length === 0 ? (
+            <tr>
+              <td colSpan={5} className="py-16 text-center text-xs text-zinc-400">
+                No items in this view. Drag & drop PDFs here, click <strong>DOI / arXiv</strong>, or <strong>Import Zotero</strong>.
+              </td>
+            </tr>
+          ) : (
+            papers.slice(start, end).map((p, offset) => {
+              const isSelected = p.id === selectedPaperId;
+              return (
+                <tr
+                  key={p.id}
+                  aria-rowindex={start + offset + 2}
+                  onClick={() => onSelect(p.id)}
+                  onDoubleClick={() => onOpen(p.id)}
+                  className={`h-7 cursor-default transition-colors ${
+                    isSelected
+                      ? 'bg-blue-600 text-white'
+                      : `hover:bg-blue-50/50 text-zinc-900 ${(start + offset) % 2 ? 'bg-zinc-50/75' : 'bg-white'}`
+                  }`}
+                >
+                  <td className="pl-3 pr-2 truncate">
+                    <span className="inline-flex items-center gap-1.5 max-w-full align-middle">
+                      <FileText
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isSelected ? 'text-blue-100' : 'text-zinc-400'
+                        }`}
+                      />
+                      <span className="truncate">{p.title}</span>
+                    </span>
+                  </td>
+                  <td
+                    className={`px-2 truncate ${
+                      isSelected ? 'text-blue-50' : 'text-zinc-600'
+                    }`}
+                  >
+                    {formatShortCreator(p.authors)}
+                  </td>
+                  <td
+                    className={`px-2 font-mono text-[11.5px] tabular-nums ${
+                      isSelected ? 'text-blue-50' : 'text-zinc-500'
+                    }`}
+                  >
+                    {p.year || '—'}
+                  </td>
+                  <td
+                    className={`px-2 truncate ${
+                      isSelected ? 'text-blue-50' : 'text-zinc-500'
+                    }`}
+                  >
+                    {p.venue || '—'}
+                  </td>
+                  <td className="px-2 text-center">
+                    {p.pdfFile ? (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpen(p.id);
+                        }}
+                        title="Open PDF in tab"
+                        className={`inline-flex items-center justify-center p-0.5 rounded cursor-pointer ${
+                          isSelected
+                            ? 'text-white hover:bg-blue-500'
+                            : 'text-red-500 hover:bg-red-50'
+                        }`}
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                      </button>
+                    ) : (
+                      <span className="text-[10px] opacity-25">·</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })
+          )}
+          {end < papers.length && (
+            <tr aria-hidden="true" style={{ height: (papers.length - end) * rowHeight }}><td colSpan={5} /></tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export const LibraryView: React.FC<Props> = ({
   index,
   selectedFolder,
@@ -184,33 +369,33 @@ export const LibraryView: React.FC<Props> = ({
     return set;
   }, [currentRealFolderId, index.folders]);
 
-  const filteredAndSorted = useMemo(() => {
+  const sortedPapers = useMemo(() => {
     const list = index.papers.filter((p) => {
       if (selectedFolder === '__pdf__' && !p.pdfFile) return false;
       if (matchingFolderIds && (!p.folderId || !matchingFolderIds.has(p.folderId))) return false;
-      if (selectedTag && !(p.tags || []).includes(selectedTag)) return false;
-      if (search.trim()) {
-        const q = search.toLowerCase();
-        return (
-          p.title.toLowerCase().includes(q) ||
-          p.authors.toLowerCase().includes(q) ||
-          p.citeKey.toLowerCase().includes(q) ||
-          (p.venue || '').toLowerCase().includes(q) ||
-          (p.year || '').toLowerCase().includes(q) ||
-          (p.doi || '').toLowerCase().includes(q) ||
-          (p.tags || []).some((t) => t.toLowerCase().includes(q))
-        );
-      }
-      return true;
+      return !selectedTag || (p.tags || []).includes(selectedTag);
     });
-
-    return [...list].sort((a, b) => {
+    return list.sort((a, b) => {
       const av = String(a[sortKey] || '').toLowerCase();
       const bv = String(b[sortKey] || '').toLowerCase();
       const cmp = av.localeCompare(bv);
       return sortAsc ? cmp : -cmp;
     });
-  }, [index.papers, selectedFolder, matchingFolderIds, selectedTag, search, sortKey, sortAsc]);
+  }, [index.papers, selectedFolder, matchingFolderIds, selectedTag, sortKey, sortAsc]);
+
+  const filteredAndSorted = useMemo(() => {
+    if (!search.trim()) return sortedPapers;
+    const q = search.toLowerCase();
+    return sortedPapers.filter((p) =>
+      p.title.toLowerCase().includes(q) ||
+      p.authors.toLowerCase().includes(q) ||
+      p.citeKey.toLowerCase().includes(q) ||
+      (p.venue || '').toLowerCase().includes(q) ||
+      (p.year || '').toLowerCase().includes(q) ||
+      (p.doi || '').toLowerCase().includes(q) ||
+      (p.tags || []).some((tag) => tag.toLowerCase().includes(q))
+    );
+  }, [sortedPapers, search]);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -467,6 +652,7 @@ export const LibraryView: React.FC<Props> = ({
             <InAppPDFReader
               paper={paper}
               embedded
+              active={isVisible}
               onPaperUpdated={() => onReloadLibrary()}
               onClose={() => onClosePaperTab(pid)}
             />
@@ -589,134 +775,16 @@ export const LibraryView: React.FC<Props> = ({
         {/* Center Table + Right Inspector Split */}
         <div className="flex-1 flex min-h-0">
           {/* Center: High-Density Striped Zotero Table */}
-          <div className="flex-1 overflow-y-auto min-w-0 select-none">
-            <table className="w-full text-[12.5px] border-collapse table-fixed">
-              <thead className="sticky top-0 z-10 bg-white border-b border-zinc-200 text-left text-[11px] font-medium text-zinc-500">
-                <tr>
-                  <th
-                    onClick={() => toggleSort('title')}
-                    className="py-1.5 pl-3 pr-2 cursor-pointer hover:text-zinc-900 border-r border-zinc-100"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      Title
-                      {sortKey === 'title' &&
-                        (sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
-                    </span>
-                  </th>
-                  <th
-                    onClick={() => toggleSort('authors')}
-                    className="py-1.5 px-2 w-36 cursor-pointer hover:text-zinc-900 border-r border-zinc-100"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      Creator
-                      {sortKey === 'authors' &&
-                        (sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
-                    </span>
-                  </th>
-                  <th
-                    onClick={() => toggleSort('year')}
-                    className="py-1.5 px-2 w-16 cursor-pointer hover:text-zinc-900 border-r border-zinc-100"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      Year
-                      {sortKey === 'year' &&
-                        (sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
-                    </span>
-                  </th>
-                  <th
-                    onClick={() => toggleSort('venue')}
-                    className="py-1.5 px-2 w-36 cursor-pointer hover:text-zinc-900 border-r border-zinc-100"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      Publisher
-                      {sortKey === 'venue' &&
-                        (sortAsc ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)}
-                    </span>
-                  </th>
-                  <th className="py-1.5 px-2 w-9 text-center" title="PDF Attachment">
-                    <Paperclip className="w-3 h-3 mx-auto text-zinc-400" />
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredAndSorted.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-16 text-center text-xs text-zinc-400">
-                      No items in this view. Drag & drop PDFs here, click <strong>DOI / arXiv</strong>, or <strong>Import Zotero</strong>.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredAndSorted.map((p) => {
-                    const isSelected = p.id === selectedPaperId;
-                    return (
-                      <tr
-                        key={p.id}
-                        onClick={() => setSelectedPaperId(p.id)}
-                        onDoubleClick={() => onOpenPaperTab(p.id)}
-                        className={`h-7 cursor-default transition-colors ${
-                          isSelected
-                            ? 'bg-blue-600 text-white'
-                            : 'odd:bg-white even:bg-zinc-50/75 hover:bg-blue-50/50 text-zinc-900'
-                        }`}
-                      >
-                        <td className="pl-3 pr-2 truncate">
-                          <span className="inline-flex items-center gap-1.5 max-w-full align-middle">
-                            <FileText
-                              className={`w-3.5 h-3.5 shrink-0 ${
-                                isSelected ? 'text-blue-100' : 'text-zinc-400'
-                              }`}
-                            />
-                            <span className="truncate">{p.title}</span>
-                          </span>
-                        </td>
-                        <td
-                          className={`px-2 truncate ${
-                            isSelected ? 'text-blue-50' : 'text-zinc-600'
-                          }`}
-                        >
-                          {formatShortCreator(p.authors)}
-                        </td>
-                        <td
-                          className={`px-2 font-mono text-[11.5px] tabular-nums ${
-                            isSelected ? 'text-blue-50' : 'text-zinc-500'
-                          }`}
-                        >
-                          {p.year || '—'}
-                        </td>
-                        <td
-                          className={`px-2 truncate ${
-                            isSelected ? 'text-blue-50' : 'text-zinc-500'
-                          }`}
-                        >
-                          {p.venue || '—'}
-                        </td>
-                        <td className="px-2 text-center">
-                          {p.pdfFile ? (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenPaperTab(p.id);
-                              }}
-                              title="Open PDF in tab"
-                              className={`inline-flex items-center justify-center p-0.5 rounded cursor-pointer ${
-                                isSelected
-                                  ? 'text-white hover:bg-blue-500'
-                                  : 'text-red-500 hover:bg-red-50'
-                              }`}
-                            >
-                              <FileText className="w-3.5 h-3.5" />
-                            </button>
-                          ) : (
-                            <span className="text-[10px] opacity-25">·</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+          <PaperTable
+            key={JSON.stringify([selectedFolder, selectedTag, search, sortKey, sortAsc])}
+            papers={filteredAndSorted}
+            selectedPaperId={selectedPaperId}
+            onSelect={setSelectedPaperId}
+            onOpen={onOpenPaperTab}
+            sortKey={sortKey}
+            sortAsc={sortAsc}
+            toggleSort={toggleSort}
+          />
 
           {/* Right Pane: Zotero 7 Accordion Inspector */}
           <aside className="w-80 shrink-0 border-l border-zinc-200 bg-[#f7f7f8] flex flex-col min-h-0 select-text">

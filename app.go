@@ -167,7 +167,13 @@ func (a *App) DeleteProject(slug string) error {
 }
 
 func (a *App) LoadProjectBundle(slug string) (models.ProjectBundle, error) {
-	return a.store.LoadProjectBundle(slug)
+	bundle, err := a.store.LoadProjectBundle(slug)
+	if err != nil {
+		return bundle, err
+	}
+	matrix := exporter.BuildComparisonMatrix(bundle)
+	bundle.Matrix = &matrix
+	return bundle, nil
 }
 
 func (a *App) SeedSampleProject() (models.Project, error) {
@@ -378,29 +384,7 @@ func (a *App) ImportPaperByIdentifier(identifier, folderID string) (models.Libra
 // ImportBibTeXToLibrary parses raw BibTeX entries (pasted text) into the Global Library.
 func (a *App) ImportBibTeXToLibrary(rawBib, folderID string) (int, error) {
 	a.ensureStore()
-	parsed := library.ParseBibTeX(rawBib)
-	if len(parsed) == 0 {
-		return 0, fmt.Errorf("no valid BibTeX entries found")
-	}
-	idx, _ := a.lib.LoadIndex()
-	existingCite := make(map[string]bool)
-	for _, p := range idx.Papers {
-		if p.CiteKey != "" {
-			existingCite[strings.ToLower(p.CiteKey)] = true
-		}
-	}
-	added := 0
-	for _, p := range parsed {
-		if p.CiteKey != "" && existingCite[strings.ToLower(p.CiteKey)] {
-			continue
-		}
-		p.FolderID = folderID
-		if _, err := a.lib.UpsertPaper(p); err == nil {
-			existingCite[strings.ToLower(p.CiteKey)] = true
-			added++
-		}
-	}
-	return added, nil
+	return a.lib.ImportBibTeX(rawBib, folderID)
 }
 
 // ChooseAndImportBibFile opens a native macOS file dialog for a .bib file and imports its entries.
@@ -467,16 +451,7 @@ func (a *App) AttachPDFBase64ToPaper(paperID, dataBase64 string) (models.Library
 // GetPaperBibTeX returns formatted BibTeX for one paper.
 func (a *App) GetPaperBibTeX(paperID string) (string, error) {
 	a.ensureStore()
-	idx, err := a.lib.LoadIndex()
-	if err != nil {
-		return "", err
-	}
-	for _, p := range idx.Papers {
-		if p.ID == paperID {
-			return library.FormatBibTeX(p), nil
-		}
-	}
-	return "", fmt.Errorf("paper not found")
+	return a.lib.PaperBibTeX(paperID)
 }
 
 // ExportLibraryBibTeX exports BibTeX for all papers (or filtered by folderID).

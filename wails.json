@@ -1,6 +1,10 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
   "name": "Shoko",
+  "info": {
+    "productName": "Shoko",
+    "productVersion": "1.0.1"
+  },
   "outputfilename": "Shoko",
   "frontend:install": "npm install",
   "frontend:build": "npm run build",

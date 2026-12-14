@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { fetchPDFBytes, pdfjsLib } from '../utils/pdfLoader';
+import { fetchPDFBytes, loadPDFJS, type pdfjsLib } from '../utils/pdfLoader';
 
 interface Props {
   pdfFile: string;
@@ -16,10 +16,11 @@ export const PDFThumbnail: React.FC<Props> = ({ pdfFile, onClick }) => {
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
 
     setStatus('loading');
-    fetchPDFBytes(pdfFile)
-      .then((data) => {
+    const controller = new AbortController();
+    Promise.all([fetchPDFBytes(pdfFile, undefined, controller.signal), loadPDFJS()])
+      .then(([data, pdfjs]) => {
         if (cancelled) return;
-        loadingTask = pdfjsLib.getDocument({ data });
+        loadingTask = pdfjs.getDocument({ data });
         return loadingTask.promise;
       })
       .then(async (doc) => {
@@ -51,6 +52,7 @@ export const PDFThumbnail: React.FC<Props> = ({ pdfFile, onClick }) => {
       });
 
     return () => {
+      controller.abort();
       cancelled = true;
       try {
         renderTask?.cancel();
