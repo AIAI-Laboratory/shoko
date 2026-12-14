@@ -3,7 +3,7 @@
   "name": "Shoko",
   "info": {
     "productName": "Shoko",
-    "productVersion": "1.0.1"
+    "productVersion": "1.1.0"
   },
   "outputfilename": "Shoko",
   "frontend:install": "npm install",

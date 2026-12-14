@@ -208,7 +208,7 @@ export const PaperReaderDrawer: React.FC<Props> = ({
           {/* Single-row Action Bar (no wrapping) */}
           <div className="flex items-center justify-between gap-2 pt-0.5">
             <div className="flex items-center gap-1.5">
-              {(item.pdfUri || item.zoteroKey || item.url) && (
+              {(onOpenInAppReader || item.pdfUri || item.zoteroKey || item.url) && (
                 <button
                   onClick={handleOpenPDF}
                   disabled={syncing}

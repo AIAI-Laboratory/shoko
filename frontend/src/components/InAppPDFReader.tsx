@@ -25,6 +25,7 @@ import {
   ChooseAndAttachPDF,
   GetLibraryHighlights,
   GetPaperBibTeX,
+  OpenExternal,
   SaveLibraryHighlights,
   SaveLibraryPaper,
 } from '../../wailsjs/go/main/App';
@@ -32,11 +33,13 @@ import { useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import { useConfirm } from './ConfirmProvider';
 import { type PageSize, usePDFPage, usePDFViewport } from '../hooks/usePDFPages';
 import { fetchPDFBytes, loadPDFJS, type pdfjsLib } from '../utils/pdfLoader';
+import { isMacOS, shortcutModifier } from '../utils/platform';
 
 interface Props {
   paper: LibraryPaper;
   embedded?: boolean;
   active?: boolean;
+  pdfSource?: string;
   onPaperUpdated: (updated: LibraryPaper) => void;
   onClose: () => void;
 }
@@ -290,7 +293,7 @@ const PDFPageCard: React.FC<SinglePageProps> = React.memo(({
   );
 });
 
-export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true, onPaperUpdated, onClose }) => {
+export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true, pdfSource, onPaperUpdated, onClose }) => {
   const confirm = useConfirm();
   useEscapeDismiss(!embedded, onClose);
 
@@ -302,6 +305,7 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
   const [fitPageWidth, setFitPageWidth] = useState<number | null>(null);
   const [scale, setScale] = useState(1.45);
   const [pdfError, setPdfError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [showRightPanel, setShowRightPanel] = useState(!embedded);
   const [activeColor, setActiveColor] = useState('yellow');
@@ -641,11 +645,14 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
 
   const handleAttachDialog = async () => {
     setUploading(true);
+    setActionError('');
     try {
       const updated = (await ChooseAndAttachPDF(paper.id)) as unknown as LibraryPaper;
       if (updated && updated.id) {
         onPaperUpdated(updated);
       }
+    } catch (err) {
+      setActionError(`Could not attach PDF: ${err}`);
     } finally {
       setUploading(false);
     }
@@ -656,15 +663,22 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
     const file = e.dataTransfer.files?.[0];
     if (!file || !file.name.toLowerCase().endsWith('.pdf')) return;
     setUploading(true);
+    setActionError('');
     const reader = new FileReader();
     reader.onload = async () => {
       try {
         const b64 = String(reader.result || '');
         const updated = (await AttachPDFBase64ToPaper(paper.id, b64)) as unknown as LibraryPaper;
         if (updated && updated.id) onPaperUpdated(updated);
+      } catch (err) {
+        setActionError(`Could not attach PDF: ${err}`);
       } finally {
         setUploading(false);
       }
+    };
+    reader.onerror = () => {
+      setActionError('Could not read the selected PDF file.');
+      setUploading(false);
     };
     reader.readAsDataURL(file);
   };
@@ -736,7 +750,7 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
       {/* Zotero 7 Single-Row PDF Reader Toolbar */}
       <header
         className={`h-9 px-3 border-b border-zinc-200 bg-[#f6f6f7] flex items-center justify-between gap-3 shrink-0 ${
-          embedded ? '' : 'h-11 mac-drag pl-20'
+          embedded ? '' : `h-11 mac-drag ${isMacOS ? 'pl-20' : ''}`
         }`}
       >
         {/* Left: Back (if modal) + Zoom + Fit Width + Page Navigation */}
@@ -928,13 +942,17 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
           onDrop={handleDropPDF}
           className="flex-1 overflow-y-auto bg-zinc-200/75 py-3 px-2 relative"
         >
-          {!paper.pdfFile ? (
+          {actionError && <p role="alert" className="px-3 py-2 text-xs text-red-700">{actionError}</p>}
+          {!paper.pdfFile || pdfError ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-3">
               <div className="w-12 h-12 rounded-xl bg-white border border-zinc-200 flex items-center justify-center shadow-2xs">
                 <FileText className="w-6 h-6 text-zinc-400" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-zinc-900">Chưa có file PDF cho bài báo này</h3>
+                <h3 className="text-sm font-semibold text-zinc-900">
+                  {pdfError ? 'Không mở được PDF' : 'Chưa có file PDF cho bài báo này'}
+                </h3>
+                {pdfError && <p className="text-xs text-red-700">{pdfError}</p>}
                 <p className="text-xs text-zinc-500 leading-relaxed">
                   Kéo thả file <code>.pdf</code> trực tiếp vào đây hoặc bấm nút bên dưới để lưu bản copy vào thư viện Shoko và đọc/highlight ngay trong app.
                 </p>
@@ -947,9 +965,19 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
                 <Upload className="w-3.5 h-3.5" />
                 {uploading ? 'Copying PDF...' : 'Choose PDF File'}
               </button>
+              {pdfSource && (
+                <button
+                  type="button"
+                  className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+                  onClick={() => {
+                    setActionError('');
+                    void OpenExternal(pdfSource).catch((err) => setActionError(`Could not open source: ${err}`));
+                  }}
+                >
+                  Open Source Link
+                </button>
+              )}
             </div>
-          ) : pdfError ? (
-            <div className="p-6 text-center text-xs text-red-600">{pdfError}</div>
           ) : !pdf ? (
             <div className="h-full flex items-center justify-center text-xs text-zinc-500">
               Loading PDF...
@@ -1160,7 +1188,7 @@ export const InAppPDFReader: React.FC<Props> = ({ paper, embedded, active = true
                                   setEditingCommentId(null);
                                 }
                               }}
-                              placeholder="Ghi chú của bạn cho đoạn highlight này... (⌘Enter để lưu)"
+                              placeholder={`Ghi chú của bạn cho đoạn highlight này... (${shortcutModifier}Enter để lưu)`}
                               className="w-full px-2.5 py-1.5 text-xs bg-white border border-blue-500 rounded-md focus:outline-none"
                             />
                             <div className="flex justify-end gap-1.5">

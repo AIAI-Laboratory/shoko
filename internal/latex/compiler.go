@@ -7,13 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"Shoko/internal/models"
 )
 
-// DetectEngine locates the best available LaTeX compiler on macOS
+// DetectEngine locates the best available LaTeX compiler
 // (Tectonic first, then latexmk/pdflatex/xelatex).
 func DetectEngine() (string, string) {
 	candidates := []struct {
@@ -29,6 +30,9 @@ func DetectEngine() (string, string) {
 		if p, err := exec.LookPath(c.name); err == nil && p != "" {
 			return c.name, p
 		}
+		if runtime.GOOS != "darwin" {
+			continue
+		}
 		for _, p := range c.paths {
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
 				return c.name, p
@@ -36,6 +40,16 @@ func DetectEngine() (string, string) {
 		}
 	}
 	return "", ""
+}
+
+func configureCompiler(cmd *exec.Cmd, dir string, out *bytes.Buffer) {
+	cmd.Dir = dir
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if runtime.GOOS == "darwin" {
+		paths := []string{os.Getenv("PATH"), "/opt/homebrew/bin", "/usr/local/bin", "/Library/TeX/texbin", "/usr/bin", "/bin"}
+		cmd.Env = append(cmd.Environ(), "PATH="+strings.Join(paths, string(os.PathListSeparator)))
+	}
 }
 
 // Compile compiles mainFile inside docID's workspace into a PDF using Tectonic (or fallback TeX engine).
@@ -54,7 +68,10 @@ func (m *Manager) Compile(docID, mainFile string) (models.LatexCompileResult, er
 
 	engineName, engineBin := DetectEngine()
 	if engineBin == "" {
-		msg := "No LaTeX compiler found. Install Tectonic (`brew install tectonic`) or MacTeX."
+		msg := "No LaTeX compiler found. Install Tectonic or a TeX distribution and add it to PATH."
+		if runtime.GOOS == "darwin" {
+			msg = "No LaTeX compiler found. Install Tectonic (`brew install tectonic`) or MacTeX."
+		}
 		return models.LatexCompileResult{
 			OK:         false,
 			Log:        msg,
@@ -72,10 +89,7 @@ func (m *Manager) Compile(docID, mainFile string) (models.LatexCompileResult, er
 	if engineName == "tectonic" {
 		// Fast path: run completely offline against local Tectonic cache (< 0.6s, zero network overhead).
 		fastCmd := exec.CommandContext(ctx, engineBin, "--only-cached", "--keep-logs", mainFile)
-		fastCmd.Dir = dir
-		fastCmd.Env = append(os.Environ(), "PATH=/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:/usr/bin:/bin")
-		fastCmd.Stdout = &out
-		fastCmd.Stderr = &out
+		configureCompiler(fastCmd, dir, &out)
 		runErr = fastCmd.Run()
 
 		// If offline pass failed because a new package needs downloading, fall back to online Tectonic once.
@@ -90,10 +104,7 @@ func (m *Manager) Compile(docID, mainFile string) (models.LatexCompileResult, er
 			if needsDownload {
 				out.Reset()
 				onlineCmd := exec.CommandContext(ctx, engineBin, "--keep-logs", mainFile)
-				onlineCmd.Dir = dir
-				onlineCmd.Env = append(os.Environ(), "PATH=/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:/usr/bin:/bin")
-				onlineCmd.Stdout = &out
-				onlineCmd.Stderr = &out
+				configureCompiler(onlineCmd, dir, &out)
 				runErr = onlineCmd.Run()
 			}
 		}
@@ -105,10 +116,7 @@ func (m *Manager) Compile(docID, mainFile string) (models.LatexCompileResult, er
 		default:
 			cmd = exec.CommandContext(ctx, engineBin, "-interaction=nonstopmode", "-halt-on-error", mainFile)
 		}
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "PATH=/opt/homebrew/bin:/usr/local/bin:/Library/TeX/texbin:/usr/bin:/bin")
-		cmd.Stdout = &out
-		cmd.Stderr = &out
+		configureCompiler(cmd, dir, &out)
 		runErr = cmd.Run()
 	}
 	elapsed := time.Since(start).Milliseconds()

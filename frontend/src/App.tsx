@@ -82,6 +82,7 @@ import { LatexDashboard } from './components/LatexDashboard';
 import { LatexWorkspace } from './components/LatexWorkspace';
 import { SettingsModal } from './components/SettingsModal';
 import { useAppUpdates } from './hooks/useAppUpdates';
+import { isMacOS, shortcutModifier } from './utils/platform';
 import { backdropMouseDown, useEscapeDismiss } from './hooks/useEscapeDismiss';
 import { useConfirm } from './components/ConfirmProvider';
 import { WindowToggleMaximise } from '../wailsjs/runtime/runtime';
@@ -859,10 +860,11 @@ export default function App() {
   const currentProjectLatexDocs = bundle
     ? latexDocs.filter((d) => d.projectSlug === bundle.project.slug)
     : [];
+  const titlebarPadding = isMacOS ? 'pl-[88px]' : 'pl-3';
 
   return (
     <div className="h-screen w-screen flex flex-col bg-white text-zinc-900 select-none">
-      {/* Unified Full-Width macOS Titlebar + Tab Strip */}
+      {/* Workspace title and tabs */}
       <header
         onDoubleClick={(e) => {
           const target = e.target as HTMLElement;
@@ -871,13 +873,13 @@ export default function App() {
         }}
         className={`h-11 mac-drag border-b border-zinc-200 flex items-center justify-between gap-2 shrink-0 ${
           workspaceMode === 'library'
-            ? 'pl-[88px] pr-3 pt-1.5 bg-[#f2f2f3]'
+            ? `${titlebarPadding} pr-3 pt-1.5 bg-[#f2f2f3]`
             : 'pr-5 bg-white'
         }`}
       >
         {workspaceMode === 'latex' ? (
           activeLatexDoc ? (
-            <div className="flex-1 flex items-center justify-between h-full min-w-0 pl-[88px] gap-2">
+            <div className={`flex-1 flex items-center justify-between h-full min-w-0 gap-2 ${titlebarPadding}`}>
               <button
                 type="button"
                 onClick={() => setSelectedLatexDocId('')}
@@ -958,7 +960,7 @@ export default function App() {
             </div>
           ) : (
             <div className="flex items-center h-full min-w-0">
-              <div className="w-[17rem] shrink-0 h-full pl-[88px] pr-3 flex items-center border-r border-zinc-200/90 bg-[#f6f6f7] text-[12px] font-semibold text-zinc-500 tracking-tight truncate">
+              <div className={`w-[17rem] shrink-0 h-full pr-3 flex items-center border-r border-zinc-200/90 bg-[#f6f6f7] text-[12px] font-semibold text-zinc-500 tracking-tight truncate ${titlebarPadding}`}>
                 LaTeX Studio
               </div>
               <div className="flex items-center gap-2 pl-5 text-xs text-zinc-500">
@@ -1025,7 +1027,7 @@ export default function App() {
           </div>
         ) : bundle ? (
           <div className="flex items-center h-full min-w-0">
-            <div className="w-[17rem] shrink-0 h-full pl-[88px] pr-3 flex items-center gap-1.5 border-r border-zinc-200/90 bg-[#f6f6f7] text-[12px] font-semibold text-zinc-500 tracking-tight truncate">
+            <div className={`w-[17rem] shrink-0 h-full pr-3 flex items-center gap-1.5 border-r border-zinc-200/90 bg-[#f6f6f7] text-[12px] font-semibold text-zinc-500 tracking-tight truncate ${titlebarPadding}`}>
               <img src="/shoko-icon.png" alt="" className="size-5 shrink-0" />
               Shoko
             </div>
@@ -1037,7 +1039,7 @@ export default function App() {
                   <button
                     key={t.id}
                     onClick={() => setActiveTab(t.id)}
-                    title={`⌘${idx + 1}`}
+                    title={`${shortcutModifier}${idx + 1}`}
                     className={`relative h-full shrink-0 text-[13px] transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap border-b-2 ${
                       active
                         ? 'border-blue-600 text-zinc-950 font-semibold'
@@ -1063,7 +1065,7 @@ export default function App() {
             </nav>
           </div>
         ) : (
-          <span className="flex items-center gap-1.5 pl-[88px] text-[13px] font-medium text-zinc-500">
+          <span className={`flex items-center gap-1.5 text-[13px] font-medium text-zinc-500 ${titlebarPadding}`}>
             <img src="/shoko-icon.png" alt="" className="size-5 shrink-0" />
             Shoko
           </span>
@@ -1123,7 +1125,7 @@ export default function App() {
               <button
                 onClick={() => OpenProjectFolder(bundle.project.slug)}
                 className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
-                title="Reveal Markdown/YAML folder in Finder"
+                title="Open the Markdown and YAML folder"
               >
                 <FolderOpen className="w-4 h-4" />
               </button>

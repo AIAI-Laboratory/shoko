@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckForAppUpdate, DownloadAppUpdate, InstallAppUpdate } from '../../wailsjs/go/main/App';
 import type { updater } from '../../wailsjs/go/models';
+import { isMacOS } from '../utils/platform';
 
 export function useAppUpdates() {
   const [status, setStatus] = useState<updater.Status>();
@@ -40,6 +41,7 @@ export function useAppUpdates() {
   }, quiet), [run]);
 
   useEffect(() => {
+    if (!isMacOS) return;
     const startup = window.setTimeout(() => void check(true), 3000);
     const periodic = window.setInterval(() => void check(true), 4 * 60 * 60 * 1000);
     return () => {

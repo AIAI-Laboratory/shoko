@@ -2,6 +2,7 @@ import { RefreshCw } from 'lucide-react';
 import { BrowserOpenURL } from '../../wailsjs/runtime/runtime';
 import type { useAppUpdates } from '../hooks/useAppUpdates';
 import { useConfirm } from './ConfirmProvider';
+import { isMacOS } from '../utils/platform';
 
 export function AppUpdateSettings({ updates }: { updates: ReturnType<typeof useAppUpdates> }) {
   const confirm = useConfirm();
@@ -24,7 +25,7 @@ export function AppUpdateSettings({ updates }: { updates: ReturnType<typeof useA
         <h4 id="app-updates" className="text-xs font-semibold text-zinc-900">
           Shoko Updates {status?.currentVersion && <span className="ml-1 font-normal text-zinc-500">v{status.currentVersion}</span>}
         </h4>
-        {status?.supported !== false && (
+        {isMacOS && status?.supported !== false && (
           <button
             type="button"
             disabled={!!activity}
@@ -42,8 +43,8 @@ export function AppUpdateSettings({ updates }: { updates: ReturnType<typeof useA
         {activity === 'installing' && 'Installing the update…'}
         {!activity && error && <p className="text-red-700">{error}</p>}
         {!activity && !error && (
-          <p>{status?.supported === false
-            ? 'Updates are available in the packaged Shoko app for macOS.'
+          <p>{!isMacOS || status?.supported === false
+            ? 'Automatic updates are available in the packaged Shoko app for macOS.'
             : status?.ready
               ? `Shoko ${available} is ready to install.`
               : available
@@ -51,7 +52,7 @@ export function AppUpdateSettings({ updates }: { updates: ReturnType<typeof useA
                 : message || 'Shoko checks for new versions automatically.'}</p>
         )}
       </div>
-      {(available || error) && (
+      {(!isMacOS || available || error) && (
         <div className="flex flex-wrap items-center gap-3">
           {available && (
             <button

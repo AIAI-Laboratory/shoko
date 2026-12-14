@@ -58,6 +58,13 @@ func TestManagerCRUDAndHistory(t *testing.T) {
 	if err != nil || len(versions) < 2 {
 		t.Fatalf("expected multiple versions including backup, got %d (%v)", len(versions), err)
 	}
+	if versions[0].ID == v1.ID {
+		t.Fatal("restore backup reused the ID of the version being restored")
+	}
+	backup, err := mgr.PreviewVersionFile(doc.ID, versions[0].ID, "main.tex")
+	if err != nil || backup != `\section{V2 Broken}` {
+		t.Fatalf("restore backup mismatch: %q (%v)", backup, err)
+	}
 
 	// Path traversal must be rejected
 	if _, err := mgr.ReadFile(doc.ID, "../../etc/passwd"); err == nil {

@@ -58,6 +58,7 @@ import { type PageSize, usePDFPage, usePDFViewport } from '../hooks/usePDFPages'
 import { loadPDFJS, type pdfjsLib } from '../utils/pdfLoader';
 import { backdropMouseDown, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import { useConfirm } from './ConfirmProvider';
+import { shortcutModifier } from '../utils/platform';
 
 interface Props {
   doc: LatexDoc;
@@ -1369,7 +1370,7 @@ export const LatexWorkspace: React.FC<Props> = ({
                     className={`h-6.5 w-6.5 rounded flex items-center justify-center cursor-pointer ${
                       showFind ? 'bg-zinc-200 text-zinc-950' : 'text-zinc-600 hover:bg-zinc-100'
                     }`}
-                    title="Find (⌘F)"
+                    title={`Find (${shortcutModifier}F)`}
                   >
                     <Search className="w-3.5 h-3.5" />
                   </button>
@@ -1378,7 +1379,7 @@ export const LatexWorkspace: React.FC<Props> = ({
                     onClick={handleSave}
                     disabled={!dirty}
                     className="h-6.5 px-2 rounded text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
-                    title="Save (⌘S)"
+                    title={`Save (${shortcutModifier}S)`}
                   >
                     <Save className="w-3 h-3" />
                     Save
@@ -1598,7 +1599,7 @@ export const LatexWorkspace: React.FC<Props> = ({
                   disabled={compiling}
                   onClick={handleCompile}
                   className="h-7 px-3.5 rounded-full text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  title="Recompile PDF (⌘⏎)"
+                  title={`Recompile PDF (${shortcutModifier}Enter)`}
                 >
                   {compiling ? (
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -1649,7 +1650,7 @@ export const LatexWorkspace: React.FC<Props> = ({
                   type="button"
                   onClick={() => RevealLatexDocInFinder(doc.id)}
                   className="h-7 w-7 rounded flex items-center justify-center text-zinc-600 hover:text-zinc-950 hover:bg-zinc-200/70 cursor-pointer"
-                  title="Open PDF / .tex folder in Finder"
+                  title="Open the PDF and LaTeX folder"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                 </button>
@@ -1732,7 +1733,7 @@ export const LatexWorkspace: React.FC<Props> = ({
                   <div className="text-xs text-zinc-500">
                     {compiling
                       ? 'Compiling LaTeX with Tectonic (first run may download TeX packages)...'
-                      : 'Click Recompile (⌘⏎) to generate the live PDF preview.'}
+                      : `Click Recompile (${shortcutModifier}Enter) to generate the live PDF preview.`}
                   </div>
                   {!compiling && (
                     <button

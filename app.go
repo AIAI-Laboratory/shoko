@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -148,7 +147,7 @@ func (a *App) ChooseZoteroDB() (string, error) {
 	})
 }
 
-// OpenExternal opens URLs (https://overleaf.com/..., zotero://select/..., or local folders) via macOS `open`.
+// OpenExternal opens web and Zotero links or an absolute local path.
 func (a *App) OpenExternal(target string) error {
 	target = strings.TrimSpace(target)
 	if target == "" {
@@ -157,19 +156,19 @@ func (a *App) OpenExternal(target string) error {
 	allowed := strings.HasPrefix(target, "https://") ||
 		strings.HasPrefix(target, "http://") ||
 		strings.HasPrefix(target, "zotero://") ||
-		strings.HasPrefix(target, "/")
+		filepath.IsAbs(target)
 	if !allowed {
 		return fmt.Errorf("unsupported URI scheme: %s", target)
 	}
-	return exec.Command("open", target).Start()
+	return openExternal(target)
 }
 
 func (a *App) OpenProjectFolder(slug string) error {
-	if slug == "" || strings.Contains(slug, "..") || strings.Contains(slug, "/") {
+	if !storage.ValidProjectSlug(slug) {
 		return fmt.Errorf("invalid project slug")
 	}
 	dir := filepath.Join(a.store.GetConfig().DataDir, "projects", slug)
-	return exec.Command("open", dir).Start()
+	return openExternal(dir)
 }
 
 // --- Projects ---
@@ -411,7 +410,7 @@ func (a *App) ImportBibTeXToLibrary(rawBib, folderID string) (int, error) {
 	return a.lib.ImportBibTeX(rawBib, folderID)
 }
 
-// ChooseAndImportBibFile opens a native macOS file dialog for a .bib file and imports its entries.
+// ChooseAndImportBibFile opens a native file dialog for a .bib file and imports its entries.
 func (a *App) ChooseAndImportBibFile(folderID string) (int, error) {
 	if a.ctx == nil {
 		return 0, fmt.Errorf("app not initialized")
@@ -432,7 +431,7 @@ func (a *App) ChooseAndImportBibFile(folderID string) (int, error) {
 	return a.ImportBibTeXToLibrary(string(raw), folderID)
 }
 
-// ChooseAndAttachPDF opens a native macOS file dialog to copy a local PDF into Shoko's library.
+// ChooseAndAttachPDF opens a native file dialog to copy a local PDF into Shoko's library.
 func (a *App) ChooseAndAttachPDF(paperID string) (models.LibraryPaper, error) {
 	a.ensureStore()
 	if a.ctx == nil {
@@ -872,47 +871,46 @@ func (a *App) LinkLibraryPaperToProject(paperID, projectSlug, role string) error
 	return a.store.SaveLiterature(projectSlug, updated)
 }
 
-// EnsureLibraryPaper finds or creates a Global Library entry for a project LiteratureItem,
-// automatically copying its Zotero PDF into Shoko's local library if available.
+// EnsureLibraryPaper resolves a project's literature entry to a Global Library paper.
 func (a *App) EnsureLibraryPaper(lit models.LiteratureItem) (models.LibraryPaper, error) {
 	a.ensureStore()
 	idx, err := a.lib.LoadIndex()
 	if err != nil {
 		return models.LibraryPaper{}, err
 	}
-	for _, p := range idx.Papers {
-		if (lit.LibraryPaperID != "" && p.ID == lit.LibraryPaperID) ||
-			(lit.ZoteroKey != "" && p.ZoteroKey == lit.ZoteroKey) ||
-			(lit.CiteKey != "" && strings.EqualFold(p.CiteKey, lit.CiteKey)) {
-			// If PDF is still missing on an existing entry and Zotero has it, copy it now!
-			if p.PDFFile == "" && (lit.ZoteroKey != "" || lit.PDFAttachKey != "") {
-				p = a.tryCopyZoteroPDFToPaper(p, lit.ZoteroKey, lit.PDFAttachKey)
-			}
-			return p, nil
+	var paper models.LibraryPaper
+	for _, candidate := range idx.Papers {
+		if candidate.ID == lit.LibraryPaperID {
+			paper = candidate
+			break
+		}
+		if lit.ZoteroKey != "" && candidate.ZoteroKey == lit.ZoteroKey {
+			paper = candidate
+		} else if paper.ID == "" && lit.CiteKey != "" && strings.EqualFold(candidate.CiteKey, lit.CiteKey) &&
+			(lit.ZoteroKey == "" || candidate.ZoteroKey == "") {
+			paper = candidate
 		}
 	}
-
-	created, err := a.lib.UpsertPaper(models.LibraryPaper{
-		CiteKey:     lit.CiteKey,
-		ItemType:    "article",
-		Title:       lit.Title,
-		Authors:     lit.Authors,
-		Year:        lit.Year,
-		Venue:       lit.Venue,
-		DOI:         lit.DOI,
-		URL:         lit.URL,
-		Summary:     lit.Summary,
-		Limitations: lit.Limitations,
-		ZoteroKey:   lit.ZoteroKey,
-		Tags:        lit.Tags,
-	})
-	if err != nil {
-		return created, err
+	if paper.ID == "" {
+		paper, err = a.lib.UpsertPaper(models.LibraryPaper{
+			CiteKey:     lit.CiteKey,
+			ItemType:    "article",
+			Title:       lit.Title,
+			Authors:     lit.Authors,
+			Year:        lit.Year,
+			Venue:       lit.Venue,
+			DOI:         lit.DOI,
+			URL:         lit.URL,
+			Summary:     lit.Summary,
+			Limitations: lit.Limitations,
+			ZoteroKey:   lit.ZoteroKey,
+			Tags:        lit.Tags,
+		})
+		if err != nil {
+			return paper, err
+		}
 	}
-	if lit.ZoteroKey != "" || lit.PDFAttachKey != "" {
-		created = a.tryCopyZoteroPDFToPaper(created, lit.ZoteroKey, lit.PDFAttachKey)
-	}
-	return created, nil
+	return a.resolveLiteraturePDF(paper, lit), nil
 }
 
 func (a *App) webdavConfig() zotero.WebDAVConfig {
@@ -1126,5 +1124,5 @@ func (a *App) RevealLatexDocInFinder(docID string) error {
 	if err != nil {
 		return err
 	}
-	return exec.Command("open", dir).Start()
+	return openExternal(dir)
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Copy,
   Check,
@@ -78,6 +78,9 @@ export const LiteratureTab: React.FC<Props> = ({
   const [activePaperId, setActivePaperId] = useState<string | null>(null);
   const activePaper = literature.find((l) => l.id === activePaperId) || null;
   const [inAppReaderPaper, setInAppReaderPaper] = useState<LibraryPaper | null>(null);
+  const [readerSource, setReaderSource] = useState('');
+  const [openingPaperId, setOpeningPaperId] = useState<string | null>(null);
+  const readerLinkSave = useRef<Promise<void> | undefined>(undefined);
 
   // Shoko Library Picker modal
   const [showLibPicker, setShowLibPicker] = useState(false);
@@ -155,17 +158,26 @@ export const LiteratureTab: React.FC<Props> = ({
   };
 
   const handleOpenInAppReader = async (item: LiteratureItem, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
+    e?.stopPropagation();
+    if (openingPaperId !== null) return;
+    setOpeningPaperId(item.id);
+    setImportBanner('');
     try {
       const libPaper = (await EnsureLibraryPaper(item as any)) as unknown as LibraryPaper;
-      if (libPaper && libPaper.id && item.libraryPaperId !== libPaper.id) {
-        await onSaveLiterature(
-          literature.map((l) => (l.id === item.id ? { ...l, libraryPaperId: libPaper.id } : l))
-        );
-      }
+      if (!libPaper?.id) throw new Error('Paper could not be found in Shoko Library.');
+      const source = [item.pdfUri, item.url].map((link) => link?.trim()).find((link) =>
+        link && /^(https?:\/\/|zotero:\/\/)/i.test(link));
+      setReaderSource(source || '');
       setInAppReaderPaper(libPaper);
-    } catch (err: any) {
-      setImportBanner(err?.toString() || 'Could not open PDF reader');
+      if (item.libraryPaperId !== libPaper.id) {
+        readerLinkSave.current = onSaveLiterature(
+          literature.map((l) => (l.id === item.id ? { ...l, libraryPaperId: libPaper.id } : l))
+        ).catch((err) => setImportBanner(`Could not link the paper to the project: ${err}`));
+      }
+    } catch (err) {
+      setImportBanner(`Could not open PDF reader: ${err}`);
+    } finally {
+      setOpeningPaperId(null);
     }
   };
 
@@ -484,12 +496,15 @@ export const LiteratureTab: React.FC<Props> = ({
                     {/* Right Quick Actions */}
                     <div className="flex items-center gap-1 shrink-0">
                       <button
+                        type="button"
                         onClick={(e) => handleOpenInAppReader(item, e)}
-                        className="h-7 inline-flex items-center gap-1 px-2.5 text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded transition cursor-pointer"
+                        disabled={openingPaperId !== null}
+                        aria-busy={openingPaperId === item.id}
+                        className="h-7 inline-flex items-center gap-1 px-2.5 text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded transition cursor-pointer disabled:cursor-wait disabled:opacity-60"
                         title="Đọc PDF & Highlight trực tiếp trong Shoko"
                       >
                         <FileText className="w-3 h-3" />
-                        Read PDF
+                        {openingPaperId === item.id ? 'Opening PDF…' : 'Read PDF'}
                       </button>
                       <button
                         onClick={(e) => handleCopyCite(item, e)}
@@ -540,10 +555,11 @@ export const LiteratureTab: React.FC<Props> = ({
       {inAppReaderPaper && (
         <InAppPDFReader
           paper={inAppReaderPaper}
+          pdfSource={readerSource}
           onPaperUpdated={(updated) => setInAppReaderPaper(updated)}
           onClose={() => {
             setInAppReaderPaper(null);
-            onReloadBundle();
+            void (readerLinkSave.current ?? Promise.resolve()).then(onReloadBundle);
           }}
         />
       )}
@@ -922,7 +938,7 @@ export const LiteratureTab: React.FC<Props> = ({
 
               <div className="pt-3 border-t border-zinc-100 grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-zinc-500 mb-1">Zotero PDF URI</label>
+                  <label className="block text-[11px] font-medium text-zinc-500 mb-1">PDF Link or File Path</label>
                   <input
                     value={editing.pdfUri || ''}
                     onChange={(e) => setEditing({ ...editing, pdfUri: e.target.value })}

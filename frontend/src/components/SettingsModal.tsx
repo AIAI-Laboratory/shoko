@@ -9,6 +9,7 @@ import {
 } from '../../wailsjs/go/main/App';
 import { backdropMouseDown, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import { AppUpdateSettings } from './AppUpdateSettings';
+import { isWindows } from '../utils/platform';
 
 interface Props {
   config: AppConfig;
@@ -170,7 +171,7 @@ export const SettingsModal: React.FC<Props> = ({
               <input
                 value={form.zoteroDbPath}
                 onChange={(e) => setForm({ ...form, zoteroDbPath: e.target.value })}
-                placeholder="/Users/you/Zotero/zotero.sqlite"
+                placeholder={isWindows ? '%USERPROFILE%\\Zotero\\zotero.sqlite' : '~/Zotero/zotero.sqlite'}
                 className="flex-1 h-8 px-2.5 text-xs font-mono border border-zinc-300 rounded-md focus:outline-none focus:border-blue-600"
               />
               <button
@@ -183,7 +184,7 @@ export const SettingsModal: React.FC<Props> = ({
               </button>
             </div>
             <p className="mt-1 text-[11px] text-zinc-500">
-              Default on macOS: <code>~/Zotero/zotero.sqlite</code>.
+              Default location <code>{isWindows ? '%USERPROFILE%\\Zotero\\zotero.sqlite' : '~/Zotero/zotero.sqlite'}</code>.
             </p>
           </div>
 

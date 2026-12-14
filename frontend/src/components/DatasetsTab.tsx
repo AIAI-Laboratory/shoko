@@ -15,6 +15,7 @@ import {
 import { Dataset, Project, ProjectBundle } from '../types';
 import { backdropMouseDown, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import { useConfirm } from './ConfirmProvider';
+import { isWindows } from '../utils/platform';
 
 interface Props {
   bundle: ProjectBundle;
@@ -216,7 +217,7 @@ export const DatasetsTab: React.FC<Props> = ({
                       <button
                         onClick={() => onOpenExternal(ds.localPath!)}
                         className="p-1.5 text-zinc-400 hover:text-zinc-800 rounded hover:bg-zinc-200/60 cursor-pointer"
-                        title={`Open ${ds.localPath} in Finder`}
+                        title={`Open ${ds.localPath}`}
                       >
                         <FolderOpen className="w-3.5 h-3.5" />
                       </button>
@@ -348,7 +349,7 @@ export const DatasetsTab: React.FC<Props> = ({
                   <input
                     value={editing.localPath || ''}
                     onChange={(e) => setEditing({ ...editing, localPath: e.target.value })}
-                    placeholder="/Users/you/data/hotpotqa"
+                    placeholder={isWindows ? 'C:\\Users\\you\\data\\hotpotqa' : '/Users/you/data/hotpotqa'}
                     className="w-full h-9 px-3 text-xs font-mono border border-zinc-300 rounded-md focus:outline-none focus:border-blue-600"
                   />
                 </div>

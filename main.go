@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"net/http"
+	"runtime"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/menu"
@@ -21,9 +22,12 @@ var aboutIcon []byte
 func main() {
 	app := NewApp()
 
-	appMenu := menu.NewMenu()
-	appMenu.Append(menu.AppMenu())
-	appMenu.Append(menu.EditMenu())
+	var appMenu *menu.Menu
+	if runtime.GOOS == "darwin" {
+		appMenu = menu.NewMenu()
+		appMenu.Append(menu.AppMenu())
+		appMenu.Append(menu.EditMenu())
+	}
 
 	err := wails.Run(&options.App{
 		Title:     "Shoko",

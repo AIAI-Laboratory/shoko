@@ -137,7 +137,15 @@ func Slugify(title string) string {
 	if s == "" {
 		s = fmt.Sprintf("project-%d", time.Now().Unix())
 	}
+	if !filepath.IsLocal(s) {
+		s = "project-" + s
+	}
 	return s
+}
+
+func ValidProjectSlug(slug string) bool {
+	return slug != "." && filepath.IsLocal(slug) && !strings.Contains(slug, "..") &&
+		!strings.ContainsAny(slug, `/\:`) && slug == strings.TrimRight(slug, ". ")
 }
 
 func nowISO() string {
@@ -209,12 +217,19 @@ func (s *Store) CreateProject(p models.Project) (models.Project, error) {
 	if p.Slug == "" {
 		p.Slug = Slugify(p.Title)
 	}
+	if !ValidProjectSlug(p.Slug) {
+		return p, fmt.Errorf("invalid project slug")
+	}
 	// Ensure unique slug
 	base := p.Slug
 	idx := 2
 	for {
-		if _, err := os.Stat(s.projectDir(p.Slug)); os.IsNotExist(err) {
+		_, err := os.Stat(s.projectDir(p.Slug))
+		if os.IsNotExist(err) {
 			break
+		}
+		if err != nil {
+			return p, err
 		}
 		p.Slug = fmt.Sprintf("%s-%d", base, idx)
 		idx++
@@ -248,8 +263,8 @@ func (s *Store) CreateProject(p models.Project) (models.Project, error) {
 }
 
 func (s *Store) SaveProject(p models.Project) (models.Project, error) {
-	if p.Slug == "" {
-		return p, fmt.Errorf("project slug is required")
+	if !ValidProjectSlug(p.Slug) {
+		return p, fmt.Errorf("invalid project slug")
 	}
 	p.UpdatedAt = nowISO()
 	if p.Datasets == nil {
@@ -265,7 +280,7 @@ func (s *Store) SaveProject(p models.Project) (models.Project, error) {
 }
 
 func (s *Store) DeleteProject(slug string) error {
-	if slug == "" || strings.Contains(slug, "..") || strings.Contains(slug, "/") {
+	if !ValidProjectSlug(slug) {
 		return fmt.Errorf("invalid project slug")
 	}
 	return os.RemoveAll(s.projectDir(slug))
@@ -657,10 +672,10 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 
 	_ = s.SaveBaselines(created.Slug, []models.Baseline{
 		{
-			ID:      "base-full",
-			Name:    "Full Context (No Compression)",
-			Year:    "2024",
-			Notes:   "Upper-bound token budget (100% context)",
+			ID:    "base-full",
+			Name:  "Full Context (No Compression)",
+			Year:  "2024",
+			Notes: "Upper-bound token budget (100% context)",
 			Results: []models.BaselineResult{
 				{DatasetID: "hotpotqa", MetricID: "f1", Value: 64.2, Source: "reproduced"},
 				{DatasetID: "hotpotqa", MetricID: "latency", Value: 410, Source: "reproduced"},

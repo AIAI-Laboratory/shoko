@@ -41,7 +41,7 @@ func (m *Manager) rootDir() string {
 
 func (m *Manager) docDir(docID string) (string, error) {
 	clean := filepath.Clean(docID)
-	if clean == "" || clean == "." || strings.Contains(clean, "..") || strings.Contains(clean, string(filepath.Separator)) {
+	if !filepath.IsLocal(clean) || clean == "." || strings.Contains(clean, "..") || strings.Contains(clean, string(filepath.Separator)) {
 		return "", fmt.Errorf("invalid latex document id")
 	}
 	return filepath.Join(m.rootDir(), clean), nil
@@ -53,7 +53,7 @@ func (m *Manager) safePath(docID, relPath string) (string, error) {
 		return "", err
 	}
 	cleanRel := filepath.Clean(strings.TrimPrefix(relPath, "/"))
-	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "..") {
+	if !filepath.IsLocal(cleanRel) || cleanRel == "." || strings.HasPrefix(cleanRel, "..") {
 		return "", fmt.Errorf("invalid relative file path")
 	}
 	full := filepath.Join(base, cleanRel)
@@ -152,7 +152,7 @@ func (m *Manager) CreateDoc(title, template, projectSlug string, tags []string) 
 	if err := os.WriteFile(filepath.Join(dir, "references.bib"), []byte(bibTex), 0o644); err != nil {
 		return models.LatexDoc{}, err
 	}
-	_, _ = m.createVersionLocked(id, "Initial draft", "Created from template", true)
+	_, _ = m.createVersionLocked(id, "Initial draft", "Created from template", true, "")
 	return doc, nil
 }
 

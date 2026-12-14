@@ -4,11 +4,11 @@
 
 # Shoko *(書庫)*
 
-**A calm, local-first research workspace for macOS.**  
+**A calm, local-first research workspace for macOS and Windows.**
 Manage **Research Projects**, read & annotate papers in a **Zotero-style Library**, and write & compile papers in a built-in **Overleaf-style LaTeX Studio** — all stored locally as plain Git-friendly YAML, Markdown, PDFs, and `.tex`.
 
 <p>
-  <img src="https://img.shields.io/badge/platform-macOS-18181b?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-18181b?style=flat-square" alt="macOS and Windows" />
   <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
   <img src="https://img.shields.io/badge/Wails-v2-DF0000?style=flat-square&logo=go&logoColor=white" alt="Wails v2" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
@@ -34,7 +34,7 @@ Manage **Research Projects**, read & annotate papers in a **Zotero-style Library
 
 ## Why Shoko?
 
-Academic research usually fragments across Zotero, spreadsheets, terminal logs, sticky notes, and cloud LaTeX editors. **Shoko** *(書庫 — personal archive)* brings the entire research lifecycle into one fast, native macOS app with zero cloud lock-in:
+Academic research usually fragments across Zotero, spreadsheets, terminal logs, sticky notes, and cloud LaTeX editors. **Shoko** *(書庫 — personal archive)* brings the entire research lifecycle into one local desktop app:
 
 ### 1. Research Projects
 - **Category → Project Sidebar** — Organize papers into collapsible categories with drag-and-drop.
@@ -118,6 +118,18 @@ wails dev
 ```bash
 wails build
 open build/bin/Shoko.app
+```
+
+### Build and Install on Windows
+
+Use the x64 installer on Intel or AMD PCs and the ARM64 installer on Windows on Arm. The installer installs for the current user and downloads Microsoft Edge WebView2 Runtime if it is missing. Research data is stored under `%USERPROFILE%\Shoko` by default. To compile in LaTeX Studio, install a TeX engine such as Tectonic or MiKTeX and make it available on `PATH`.
+
+[Download the latest Shoko installers](https://github.com/AIAI-Laboratory/shoko/releases/latest)
+
+With the [Wails v2 toolchain and NSIS](https://v2.wails.io/docs/guides/windows-installer/) installed, build both installers into `build/bin`.
+
+```bash
+wails build -platform windows/amd64,windows/arm64 -nsis -installscope user
 ```
 
 ### Update Shoko on macOS

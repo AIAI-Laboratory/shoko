@@ -83,10 +83,10 @@ func (m *Manager) ListVersions(docID string) ([]models.LatexVersion, error) {
 func (m *Manager) CreateVersion(docID, label, note string, auto bool) (models.LatexVersion, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.createVersionLocked(docID, label, note, auto)
+	return m.createVersionLocked(docID, label, note, auto, "")
 }
 
-func (m *Manager) createVersionLocked(docID, label, note string, auto bool) (models.LatexVersion, error) {
+func (m *Manager) createVersionLocked(docID, label, note string, auto bool, keepVersionID string) (models.LatexVersion, error) {
 	base, err := m.docDir(docID)
 	if err != nil {
 		return models.LatexVersion{}, err
@@ -145,17 +145,28 @@ func (m *Manager) createVersionLocked(docID, label, note string, auto bool) (mod
 	}
 	digest := hex.EncodeToString(h.Sum(nil))[:16]
 
-	existing, _ := m.loadVersionsLocked(docID)
+	existing, err := m.loadVersionsLocked(docID)
+	if err != nil {
+		return models.LatexVersion{}, err
+	}
 	// Skip duplicate auto-snapshots when content hasn't changed
 	if auto && len(existing) > 0 && existing[0].Hash == digest {
 		return existing[0], nil
 	}
 
-	verID := fmt.Sprintf("ver-%d", time.Now().UnixNano()/1e6)
-	snapRoot := filepath.Join(snapsDir, verID)
-	if err := os.MkdirAll(snapRoot, 0o755); err != nil {
+	if err := os.MkdirAll(snapsDir, 0o755); err != nil {
 		return models.LatexVersion{}, err
 	}
+	snapRoot, err := os.MkdirTemp(snapsDir, "ver-")
+	if err != nil {
+		return models.LatexVersion{}, err
+	}
+	saved := false
+	defer func() {
+		if !saved {
+			_ = os.RemoveAll(snapRoot)
+		}
+	}()
 	for _, e := range entries {
 		dest := filepath.Join(snapRoot, filepath.FromSlash(e.rel))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -176,7 +187,7 @@ func (m *Manager) createVersionLocked(docID, label, note string, auto bool) (mod
 	}
 
 	ver := models.LatexVersion{
-		ID:        verID,
+		ID:        filepath.Base(snapRoot),
 		Label:     cleanLabel,
 		Note:      strings.TrimSpace(note),
 		Auto:      auto,
@@ -186,14 +197,15 @@ func (m *Manager) createVersionLocked(docID, label, note string, auto bool) (mod
 	}
 
 	next := append([]models.LatexVersion{ver}, existing...)
+	var expired []string
 	// Retain up to 60 snapshots (always keep named manual versions)
 	if len(next) > 60 {
 		trimmed := make([]models.LatexVersion, 0, 60)
 		for _, v := range next {
-			if len(trimmed) < 60 || !v.Auto {
+			if len(trimmed) < 60 || !v.Auto || v.ID == keepVersionID {
 				trimmed = append(trimmed, v)
 			} else {
-				_ = os.RemoveAll(filepath.Join(snapsDir, v.ID))
+				expired = append(expired, v.ID)
 			}
 		}
 		next = trimmed
@@ -202,18 +214,29 @@ func (m *Manager) createVersionLocked(docID, label, note string, auto bool) (mod
 	if err := m.saveVersionsLocked(docID, next); err != nil {
 		return models.LatexVersion{}, err
 	}
+	saved = true
+	for _, id := range expired {
+		if validVersionID(id) {
+			_ = os.RemoveAll(filepath.Join(snapsDir, id))
+		}
+	}
 	return ver, nil
+}
+
+func validVersionID(id string) bool {
+	return id != "." && filepath.IsLocal(id) && !strings.Contains(id, "..") &&
+		!strings.ContainsAny(id, `/\:`) && id == strings.TrimRight(id, ". ")
 }
 
 func (m *Manager) PreviewVersionFile(docID, versionID, relPath string) (string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	if strings.Contains(versionID, "..") || strings.Contains(versionID, "/") {
+	if !validVersionID(versionID) {
 		return "", fmt.Errorf("invalid version id")
 	}
 	cleanRel := filepath.Clean(strings.TrimPrefix(relPath, "/"))
-	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "..") {
+	if !filepath.IsLocal(cleanRel) || cleanRel == "." || strings.HasPrefix(cleanRel, "..") {
 		return "", fmt.Errorf("invalid relative path")
 	}
 	_, _, snapsDir, err := m.historyPaths(docID)
@@ -233,7 +256,7 @@ func (m *Manager) RestoreVersion(docID, versionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if strings.Contains(versionID, "..") || strings.Contains(versionID, "/") {
+	if !validVersionID(versionID) {
 		return fmt.Errorf("invalid version id")
 	}
 	base, err := m.docDir(docID)
@@ -250,7 +273,9 @@ func (m *Manager) RestoreVersion(docID, versionID string) error {
 	}
 
 	// Safety backup before restoring
-	_, _ = m.createVersionLocked(docID, "Backup before restore", "Automatic safety snapshot", true)
+	if _, err := m.createVersionLocked(docID, "Backup before restore", "Automatic safety snapshot", true, versionID); err != nil {
+		return fmt.Errorf("create safety snapshot: %w", err)
+	}
 
 	// Restore every file from the snapshot back into the workspace
 	err = filepath.WalkDir(snapRoot, func(path string, d os.DirEntry, err error) error {
@@ -282,7 +307,7 @@ func (m *Manager) DeleteVersion(docID, versionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if strings.Contains(versionID, "..") || strings.Contains(versionID, "/") {
+	if !validVersionID(versionID) {
 		return fmt.Errorf("invalid version id")
 	}
 	_, _, snapsDir, err := m.historyPaths(docID)
