@@ -1,64 +1,131 @@
+<div align="center">
+
 # Shoko *(書庫)*
 
-A local-first personal research workspace for macOS — designed to connect **Research Questions**, **Literature (Zotero)**, **Datasets**, **Experiment Runs**, **Comparison Matrices (LaTeX/Markdown)**, and **Paper Drafts** in one calm, minimal application.
+**A calm, local-first research workspace for macOS.**  
+Connect your **Research Questions**, **Zotero Literature**, **Datasets**, **Experiments**, **LaTeX Results Matrix**, and **Paper Drafts** — stored as plain Git-friendly YAML & Markdown.
 
-Built with **Go + Wails v2**, **React 19 + TypeScript**, and **Tailwind CSS v4**. All data is stored locally as plain, Git-friendly **YAML & Markdown** files.
+<p>
+  <img src="https://img.shields.io/badge/platform-macOS-18181b?style=flat-square&logo=apple&logoColor=white" alt="macOS" />
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go" />
+  <img src="https://img.shields.io/badge/Wails-v2-DF0000?style=flat-square" alt="Wails v2" />
+  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
+  <img src="https://img.shields.io/badge/storage-Local%20YAML%20%2F%20MD-2563eb?style=flat-square" alt="Local YAML/MD" />
+</p>
 
----
+<p>
+  <a href="#screenshots">Screenshots</a> •
+  <a href="#why-shoko">Why Shoko</a> •
+  <a href="#quick-start">Quick Start</a> •
+  <a href="#zotero-setup">Zotero Setup</a> •
+  <a href="#data-storage">Data Storage</a>
+</p>
 
-## Features
+<br />
 
-### 1. Hierarchical Workspace (`Category → Project`)
-- Organize research projects into collapsible **Categories** in the sidebar.
-- Create, rename, and delete categories (deleting a category safely moves its projects to *Uncategorized* without deleting files).
-- **Drag & drop** projects between categories or create new projects directly inside any category.
+<img src="docs/screenshots/overview.png" alt="Shoko Overview — Research Questions, Idea Notes, and Deadlines Calendar" width="100%" />
 
-### 2. Overview, Idea Notes & Deadlines Calendar
-- **Project Metadata**: track target venue, status, main deadline, Overleaf link, Git repo, and Zotero collection.
-- **Quick Idea Notes**: Keep-style sticky notes locked to the calendar height, with color tags, RQ linking, pinning, full-note view/edit modal, and automatic `See more` overflow handling.
-- **Deadlines Calendar**: interactive monthly mini-calendar with color-coded milestones and full calendar modal.
-- **Collapsible Research Questions (`RQ1`, `RQ2`, …)**: track status (`Open`, `Investigating`, `Answered`), findings/conclusions, and 1-click cross-links to related papers, experiments, and draft sections.
-
-### 3. Literature & Zotero Integration
-- Connects to **Zotero 7+ Local HTTP API** (`http://localhost:23119/api`) with automatic read-only **SQLite snapshot fallback** (`zotero.sqlite`).
-- **Hierarchical Zotero Collections**: preserves Zotero's parent → child collection tree and supports **1-click batch import** of an entire collection.
-- **Paper Reader Drawer**: pulls PDF attachment links (`zotero://open-pdf/...`) and PDF highlights/annotations, organize notes by kind (`idea`, `evidence`, `gap`, `thought`, `highlight`), and synthesize across papers.
-
-### 4. Datasets & Benchmarks
-- Manage evaluation datasets with domain, split info, local path, URL, and `\cite{...}` copy shortcut.
-- Track linked experiment runs and baselines per dataset.
-
-### 5. Experiment Tracking
-- Unified, cleanly aligned table with grouping modes (**By Dataset**, **By RQ**, **By Status**, **Flat**) and filters.
-- Expandable run details for **Takeaway**, **Hyperparameters**, and Markdown **Notes**.
-- Clone runs quickly and **Star (`★`)** key runs to automatically sync their metrics into the Results Matrix.
-
-### 6. Results Matrix & Academic Export
-- Booktabs-inspired comparison table combining literature baselines and your starred experiment runs, with automatic **best** (bold) and **second-best** (underline) highlighting.
-- Inline cell editing for baseline numbers.
-- **1-click export** to **LaTeX (`booktabs`)** and **Markdown** tables.
-
-### 7. Drafts & Revisions
-- Track paper drafts (`main`, `appendix`, `rebuttal`, `slides`), section-level progress linked to RQs, revision history, and direct Overleaf links.
+</div>
 
 ---
 
-## Local Data Storage
+## Why Shoko?
 
-All data lives in plain files under `~/Shoko` by default (configurable in **Settings**):
+Academic research usually fragments across Zotero, spreadsheets, terminal logs, sticky notes, and Overleaf. **Shoko** *(書庫 — personal archive)* brings the full paper lifecycle into one lightweight native macOS app with zero cloud lock-in:
+
+- **Category → Project Sidebar** — Group papers into collapsible categories with drag-and-drop organization.
+- **RQ-First Overview** — Anchor every paper, run, and draft section to collapsible Research Questions (`RQ1`, `RQ2`, …), paired with Keep-style Idea Notes and a Deadlines Calendar.
+- **Native Zotero 7+ Sync** — Connects to Zotero's Local HTTP API (with automatic read-only `zotero.sqlite` fallback), preserves hierarchical collections, imports entire collections in one click, and pulls PDF highlights & annotations.
+- **Structured Experiment Tracking** — Unified grouped table (`By Dataset`, `By RQ`, `By Status`, `Flat`) with expandable takeaways, hyperparameters, and Markdown notes.
+- **Auto-Synced Results Matrix** — Star (`★`) any run to sync it alongside literature baselines in a Booktabs-style table with automatic **best** / <u>second-best</u> highlighting and 1-click **LaTeX** / **Markdown** export.
+- **Drafts & Overleaf Bridge** — Track section progress, revision logs, and jump straight to Overleaf, Git repos, or Finder.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>Experiments Tracking</strong><br />
+      <sub>Unified grouped runs with expandable takeaways, hyperparameters, and 1-click star sync.</sub>
+      <br /><br />
+      <img src="docs/screenshots/experiments.png" alt="Shoko Experiments Tab" />
+    </td>
+    <td width="50%">
+      <strong>Results Matrix & LaTeX Export</strong><br />
+      <sub>Booktabs comparison table with inline baseline editing, best/second-best highlights, and LaTeX export.</sub>
+      <br /><br />
+      <img src="docs/screenshots/matrix.png" alt="Shoko Results Matrix Tab" />
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <strong>Literature & Zotero Integration</strong><br />
+      <sub>Hierarchical Zotero collection browser, batch import, role tags, PDF annotation reader, and literature synthesis view.</sub>
+      <br /><br />
+      <img src="docs/screenshots/literature.png" alt="Shoko Literature Tab" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## Quick Start
+
+### Prerequisites
+- **Go** `1.26+`
+- **Node.js** `18+` & `npm`
+- **Wails CLI v2**
+  ```bash
+  go install github.com/wailsapp/wails/v2/cmd/wails@latest
+  ```
+
+### Run in Development Mode
+```bash
+git clone https://github.com/AIAI-Laboratory/shoko.git
+cd shoko
+wails dev
+```
+
+### Build macOS App
+```bash
+wails build
+open build/bin/Shoko.app
+```
+
+### Run Tests
+```bash
+go test ./...
+```
+
+---
+
+## Zotero Setup
+
+1. Open **Zotero 7+ → Settings → Advanced**.
+2. Enable **Allow other applications on this computer to communicate with Zotero**.
+3. Open **Settings** in Shoko to verify the connection (default: `http://localhost:23119/api`).
+4. When Zotero is closed, Shoko automatically falls back to a safe read-only snapshot of `zotero.sqlite`.
+
+---
+
+## Data Storage
+
+Everything is stored locally as plain, human-readable files under `~/Shoko` (configurable in **Settings**), making it effortless to back up or version with Git:
 
 ```text
 ~/Shoko/
-├── config.yaml                 # Data dir, Zotero settings, sidebar categories
+├── config.yaml                 # Workspace settings, Zotero config & sidebar categories
 └── projects/
     └── <project-slug>/
-        ├── project.yaml        # Metadata, links, datasets, metrics, notes, deadlines
-        ├── rqs.yaml            # Research questions
-        ├── literature.yaml     # Imported papers & annotations
-        ├── baselines.yaml      # Baseline methods & reported metrics
-        ├── drafts.yaml         # Paper drafts, sections & revisions
+        ├── project.yaml        # Metadata, links, datasets, metrics, idea notes & deadlines
+        ├── rqs.yaml            # Research questions & findings
+        ├── literature.yaml     # Imported papers & PDF annotations
+        ├── baselines.yaml      # Literature baselines & reported scores
+        ├── drafts.yaml         # Draft sections & revision history
         └── experiments/
-            └── exp-001.md      # YAML frontmatter + Markdown notes
+            └── exp-001.md      # YAML frontmatter + Markdown experiment notes
 ```
 
 ---
@@ -67,63 +134,29 @@ All data lives in plain files under `~/Shoko` by default (configurable in **Sett
 
 | Shortcut | Action |
 | :--- | :--- |
-| `⌘1` – `⌘6` | Switch between Overview, Literature, Datasets, Experiments, Results Matrix, Drafts |
+| `⌘1` – `⌘6` | Switch tabs (*Overview → Literature → Datasets → Experiments → Results Matrix → Drafts*) |
 | `⌘+` / `⌘-` / `⌘0` | Zoom UI in / out / reset to Auto |
 | `Esc` | Close active modal or drawer |
 
 ---
 
-## Zotero Setup (Optional)
-
-1. Open **Zotero 7+ → Settings → Advanced**.
-2. Enable **Allow other applications on this computer to communicate with Zotero**.
-3. Open **Settings** in Shoko to verify connection status (default API URL: `http://localhost:23119/api`).
-4. If Zotero is closed, Shoko automatically falls back to a safe read-only snapshot of `zotero.sqlite`.
-
----
-
-## Development & Building
-
-### Prerequisites
-- **Go** `1.26+`
-- **Node.js** `18+` & `npm`
-- **Wails CLI v2** (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`)
-
-### Run in Live Development Mode
-```bash
-wails dev
-```
-
-### Run Tests
-```bash
-go test ./...
-```
-
-### Build Production App (macOS)
-```bash
-wails build
-```
-The packaged application bundle will be generated at:
-```text
-build/bin/Shoko.app
-```
-
----
-
-## Project Structure
+<details>
+<summary><strong>Project Architecture</strong></summary>
 
 ```text
 .
-├── main.go                     # Wails app entrypoint
-├── app.go                      # Go RPC methods exposed to frontend
+├── main.go                     # Wails desktop entrypoint
+├── app.go                      # Go RPC bindings exposed to React
 ├── internal/
-│   ├── models/                 # Core domain structs (YAML/JSON)
-│   ├── storage/                # Local YAML/Markdown persistence & sample project seeder
+│   ├── models/                 # Domain structs (YAML/JSON)
+│   ├── storage/                # Local YAML/Markdown store & sample seeder
 │   ├── exporter/               # Comparison matrix builder, LaTeX & Markdown exporters
-│   └── zotero/                 # Zotero Local API + read-only SQLite reader
+│   └── zotero/                 # Zotero Local API + read-only SQLite snapshot reader
 └── frontend/
     └── src/
         ├── App.tsx             # Sidebar (Category → Project tree), tabs & modals
-        ├── types.ts            # TypeScript interfaces
+        ├── types.ts            # TypeScript definitions
         └── components/         # Overview, Literature, Datasets, Experiments, Matrix, Drafts
 ```
+
+</details>
