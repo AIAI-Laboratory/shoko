@@ -7,6 +7,9 @@ export interface AppConfig {
   dataDir: string;
   zoteroApiUrl: string;
   zoteroDbPath: string;
+  webdavUrl?: string;
+  webdavUsername?: string;
+  webdavPassword?: string;
   categories?: Category[];
 }
 
@@ -91,6 +94,7 @@ export interface PaperNote {
 
 export interface LiteratureItem {
   id: string;
+  libraryPaperId?: string;
   zoteroKey: string;
   pdfAttachKey?: string;
   pdfUri?: string;
@@ -153,7 +157,15 @@ export interface DraftSection {
   name: string;
   status: string; // todo | writing | done
   rqIds: string[];
+  assets?: string;
   notes: string;
+}
+
+export interface DraftTodo {
+  id: string;
+  text: string;
+  done: boolean;
+  createdAt?: string;
 }
 
 export interface DraftRevision {
@@ -168,8 +180,10 @@ export interface Draft {
   title: string;
   kind: string; // main | appendix | rebuttal | slides
   overleafUrl: string;
+  pageLimit?: string;
   status: string; // outlining | drafting | review | submitted | rebuttal
   sections: DraftSection[];
+  todos?: DraftTodo[];
   revisions: DraftRevision[];
   updatedAt: string;
 }
@@ -247,6 +261,100 @@ export interface ZoteroPaperDetails {
   pdfAttachKey?: string;
   pdfUri?: string;
   annotations: PaperNote[];
+}
+
+export interface HighlightRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface LibraryHighlight {
+  id: string;
+  page: number;
+  text: string;
+  comment?: string;
+  color: string; // yellow | sky | emerald | rose
+  kind: string;  // highlight | idea | evidence | gap | thought
+  rects?: HighlightRect[];
+  createdAt: string;
+}
+
+export interface LibraryFolder {
+  id: string;
+  name: string;
+  parentId?: string;
+}
+
+export interface LibraryPaper {
+  id: string;
+  folderId?: string;
+  citeKey: string;
+  itemType: string; // article | inproceedings | misc | book
+  title: string;
+  authors: string;
+  year: string;
+  venue?: string;
+  publisher?: string;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  issn?: string;
+  language?: string;
+  doi?: string;
+  arxivId?: string;
+  url?: string;
+  abstract?: string;
+  summary?: string;
+  limitations?: string;
+  bibtex?: string;
+  pdfFile?: string;
+  zoteroKey?: string;
+  tags: string[];
+  addedAt: string;
+  updatedAt: string;
+}
+
+export interface LibraryIndex {
+  folders: LibraryFolder[];
+  papers: LibraryPaper[];
+}
+
+export interface LatexDoc {
+  id: string;
+  projectSlug?: string;
+  title: string;
+  mainFile: string;
+  template?: string;
+  tags?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LatexVersion {
+  id: string;
+  label: string;
+  note?: string;
+  auto?: boolean;
+  hash?: string;
+  files: string[];
+  createdAt: string;
+}
+
+export interface LatexFileNode {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+}
+
+export interface LatexCompileResult {
+  ok: boolean;
+  pdfFile?: string;
+  log: string;
+  engine: string;
+  durationMs: number;
 }
 
 export type ActiveTab = 'overview' | 'literature' | 'datasets' | 'experiments' | 'matrix' | 'drafts';

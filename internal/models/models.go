@@ -6,10 +6,13 @@ type Category struct {
 }
 
 type AppConfig struct {
-	DataDir      string     `json:"dataDir" yaml:"data_dir"`
-	ZoteroAPIURL string     `json:"zoteroApiUrl" yaml:"zotero_api_url"`
-	ZoteroDBPath string     `json:"zoteroDbPath" yaml:"zotero_db_path"`
-	Categories   []Category `json:"categories,omitempty" yaml:"categories,omitempty"`
+	DataDir        string     `json:"dataDir" yaml:"data_dir"`
+	ZoteroAPIURL   string     `json:"zoteroApiUrl" yaml:"zotero_api_url"`
+	ZoteroDBPath   string     `json:"zoteroDbPath" yaml:"zotero_db_path"`
+	WebDAVURL      string     `json:"webdavUrl,omitempty" yaml:"webdav_url,omitempty"`
+	WebDAVUsername string     `json:"webdavUsername,omitempty" yaml:"webdav_username,omitempty"`
+	WebDAVPassword string     `json:"webdavPassword,omitempty" yaml:"webdav_password,omitempty"`
+	Categories     []Category `json:"categories,omitempty" yaml:"categories,omitempty"`
 }
 
 type ProjectLinks struct {
@@ -92,8 +95,9 @@ type PaperNote struct {
 }
 
 type LiteratureItem struct {
-	ID            string      `json:"id" yaml:"id"`
-	ZoteroKey     string      `json:"zoteroKey" yaml:"zotero_key,omitempty"`
+	ID             string      `json:"id" yaml:"id"`
+	LibraryPaperID string      `json:"libraryPaperId,omitempty" yaml:"library_paper_id,omitempty"`
+	ZoteroKey      string      `json:"zoteroKey" yaml:"zotero_key,omitempty"`
 	PDFAttachKey  string      `json:"pdfAttachKey" yaml:"pdf_attach_key,omitempty"`
 	PDFURI        string      `json:"pdfUri" yaml:"pdf_uri,omitempty"`
 	CiteKey       string      `json:"citeKey" yaml:"cite_key"`
@@ -155,7 +159,15 @@ type DraftSection struct {
 	Name   string   `json:"name" yaml:"name"`
 	Status string   `json:"status" yaml:"status"` // todo, writing, done
 	RQIDs  []string `json:"rqIds" yaml:"rq_ids,omitempty"`
+	Assets string   `json:"assets,omitempty" yaml:"assets,omitempty"` // e.g. "Fig 1, Table 1"
 	Notes  string   `json:"notes" yaml:"notes,omitempty"`
+}
+
+type DraftTodo struct {
+	ID        string `json:"id" yaml:"id"`
+	Text      string `json:"text" yaml:"text"`
+	Done      bool   `json:"done" yaml:"done"`
+	CreatedAt string `json:"createdAt,omitempty" yaml:"created_at,omitempty"`
 }
 
 type DraftRevision struct {
@@ -170,8 +182,10 @@ type Draft struct {
 	Title       string          `json:"title" yaml:"title"`
 	Kind        string          `json:"kind" yaml:"kind"` // main, appendix, rebuttal, slides
 	OverleafURL string          `json:"overleafUrl" yaml:"overleaf_url,omitempty"`
+	PageLimit   string          `json:"pageLimit,omitempty" yaml:"page_limit,omitempty"`
 	Status      string          `json:"status" yaml:"status"` // outlining, drafting, review, submitted, rebuttal
 	Sections    []DraftSection  `json:"sections" yaml:"sections,omitempty"`
+	Todos       []DraftTodo     `json:"todos,omitempty" yaml:"todos,omitempty"`
 	Revisions   []DraftRevision `json:"revisions" yaml:"revisions,omitempty"`
 	UpdatedAt   string          `json:"updatedAt" yaml:"updated_at"`
 }
@@ -224,21 +238,34 @@ type ZoteroCollection struct {
 }
 
 type ZoteroEntry struct {
-	ItemID        int      `json:"itemId"`
-	Key           string   `json:"key"`
-	PDFAttachKey  string   `json:"pdfAttachKey,omitempty"`
-	PDFURI        string   `json:"pdfUri,omitempty"`
-	ItemType      string   `json:"itemType"`
-	Title         string   `json:"title"`
-	Authors       string   `json:"authors"`
-	Year          string   `json:"year"`
-	Venue         string   `json:"venue"`
-	DOI           string   `json:"doi"`
-	URL           string   `json:"url"`
-	CiteKey       string   `json:"citeKey"`
-	ZoteroURI     string   `json:"zoteroUri"`
-	Tags          []string `json:"tags"`
-	CollectionIDs []int    `json:"collectionIds"`
+	ItemID         int      `json:"itemId"`
+	Key            string   `json:"key"`
+	PDFAttachKey   string   `json:"pdfAttachKey,omitempty"`
+	PDFURI         string   `json:"pdfUri,omitempty"`
+	ItemType       string   `json:"itemType"`
+	Title          string   `json:"title"`
+	Authors        string   `json:"authors"`
+	Year           string   `json:"year"`
+	Venue          string   `json:"venue"`
+	Publisher      string   `json:"publisher,omitempty"`
+	Volume         string   `json:"volume,omitempty"`
+	Pages          string   `json:"pages,omitempty"`
+	Abstract       string   `json:"abstract,omitempty"`
+	DOI            string   `json:"doi"`
+	URL            string   `json:"url"`
+	CiteKey        string   `json:"citeKey"`
+	ZoteroURI      string   `json:"zoteroUri"`
+	Tags           []string `json:"tags"`
+	CollectionIDs  []int    `json:"collectionIds"`
+	CollectionKeys []string `json:"collectionKeys,omitempty"`
+}
+
+type ZoteroSyncReport struct {
+	CollectionsSynced int `json:"collectionsSynced"`
+	PapersAdded       int `json:"papersAdded"`
+	PapersUpdated     int `json:"papersUpdated"`
+	PDFsAttached      int `json:"pdfsAttached"`
+	TotalPapers       int `json:"totalPapers"`
 }
 
 type ZoteroPaperDetails struct {
@@ -255,4 +282,102 @@ type ZoteroStatus struct {
 	ItemCount       int    `json:"itemCount"`
 	CollectionCount int    `json:"collectionCount"`
 	Error           string `json:"error,omitempty"`
+}
+
+// --- Global Library & In-App PDF Annotator Models ---
+
+type HighlightRect struct {
+	X float64 `json:"x" yaml:"x"`
+	Y float64 `json:"y" yaml:"y"`
+	W float64 `json:"w" yaml:"w"`
+	H float64 `json:"h" yaml:"h"`
+}
+
+type LibraryHighlight struct {
+	ID        string          `json:"id" yaml:"id"`
+	Page      int             `json:"page" yaml:"page"`
+	Text      string          `json:"text" yaml:"text"`
+	Comment   string          `json:"comment,omitempty" yaml:"comment,omitempty"`
+	Color     string          `json:"color" yaml:"color"` // yellow | sky | emerald | rose
+	Kind      string          `json:"kind" yaml:"kind"`   // highlight | idea | evidence | gap | thought
+	Rects     []HighlightRect `json:"rects,omitempty" yaml:"rects,omitempty"`
+	CreatedAt string          `json:"createdAt" yaml:"created_at"`
+}
+
+type LibraryFolder struct {
+	ID       string `json:"id" yaml:"id"`
+	Name     string `json:"name" yaml:"name"`
+	ParentID string `json:"parentId,omitempty" yaml:"parent_id,omitempty"`
+}
+
+type LibraryPaper struct {
+	ID          string   `json:"id" yaml:"id"`
+	FolderID    string   `json:"folderId,omitempty" yaml:"folder_id,omitempty"`
+	CiteKey     string   `json:"citeKey" yaml:"cite_key"`
+	ItemType    string   `json:"itemType" yaml:"item_type"` // article | inproceedings | misc | book
+	Title       string   `json:"title" yaml:"title"`
+	Authors     string   `json:"authors" yaml:"authors"`
+	Year        string   `json:"year" yaml:"year"`
+	Venue       string   `json:"venue,omitempty" yaml:"venue,omitempty"`
+	Publisher   string   `json:"publisher,omitempty" yaml:"publisher,omitempty"`
+	Volume      string   `json:"volume,omitempty" yaml:"volume,omitempty"`
+	Issue       string   `json:"issue,omitempty" yaml:"issue,omitempty"`
+	Pages       string   `json:"pages,omitempty" yaml:"pages,omitempty"`
+	ISSN        string   `json:"issn,omitempty" yaml:"issn,omitempty"`
+	Language    string   `json:"language,omitempty" yaml:"language,omitempty"`
+	DOI         string   `json:"doi,omitempty" yaml:"doi,omitempty"`
+	ArxivID     string   `json:"arxivId,omitempty" yaml:"arxiv_id,omitempty"`
+	URL         string   `json:"url,omitempty" yaml:"url,omitempty"`
+	Abstract    string   `json:"abstract,omitempty" yaml:"abstract,omitempty"`
+	Summary     string   `json:"summary,omitempty" yaml:"summary,omitempty"`
+	Limitations string   `json:"limitations,omitempty" yaml:"limitations,omitempty"`
+	BibTeX      string   `json:"bibtex,omitempty" yaml:"bibtex,omitempty"`
+	PDFFile     string   `json:"pdfFile,omitempty" yaml:"pdf_file,omitempty"`
+	ZoteroKey   string   `json:"zoteroKey,omitempty" yaml:"zotero_key,omitempty"`
+	Tags        []string `json:"tags,omitempty" yaml:"tags,omitempty"`
+	AddedAt     string   `json:"addedAt" yaml:"added_at"`
+	UpdatedAt   string   `json:"updatedAt" yaml:"updated_at"`
+}
+
+type LibraryIndex struct {
+	Folders []LibraryFolder `json:"folders" yaml:"folders"`
+	Papers  []LibraryPaper  `json:"papers" yaml:"papers"`
+}
+
+// --- Built-in Overleaf-Style LaTeX Workspace Models ---
+
+type LatexDoc struct {
+	ID          string   `json:"id" yaml:"id"`
+	ProjectSlug string   `json:"projectSlug,omitempty" yaml:"project_slug,omitempty"`
+	Title       string   `json:"title" yaml:"title"`
+	MainFile    string   `json:"mainFile" yaml:"main_file"`
+	Template    string   `json:"template,omitempty" yaml:"template,omitempty"`
+	Tags        []string `json:"tags,omitempty" yaml:"tags,omitempty"`
+	CreatedAt   string   `json:"createdAt" yaml:"created_at"`
+	UpdatedAt   string   `json:"updatedAt" yaml:"updated_at"`
+}
+
+type LatexVersion struct {
+	ID        string   `json:"id" yaml:"id"`
+	Label     string   `json:"label" yaml:"label"`
+	Note      string   `json:"note,omitempty" yaml:"note,omitempty"`
+	Auto      bool     `json:"auto,omitempty" yaml:"auto,omitempty"`
+	Hash      string   `json:"hash,omitempty" yaml:"hash,omitempty"`
+	Files     []string `json:"files" yaml:"files"`
+	CreatedAt string   `json:"createdAt" yaml:"created_at"`
+}
+
+type LatexFileNode struct {
+	Path  string `json:"path"`  // relative to doc root, e.g. "main.tex" or "sections/intro.tex"
+	Name  string `json:"name"`  // basename
+	IsDir bool   `json:"isDir"`
+	Size  int64  `json:"size"`
+}
+
+type LatexCompileResult struct {
+	OK         bool   `json:"ok"`
+	PDFFile    string `json:"pdfFile,omitempty"` // relative path e.g. "main.pdf"
+	Log        string `json:"log"`
+	Engine     string `json:"engine"`
+	DurationMs int64  `json:"durationMs"`
 }

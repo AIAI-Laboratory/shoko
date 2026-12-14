@@ -14,8 +14,10 @@ import {
   FolderDown,
   Layers,
   List,
+  BookMarked,
 } from 'lucide-react';
 import {
+  LibraryPaper,
   LiteratureItem,
   ProjectBundle,
   ZoteroCollection,
@@ -23,6 +25,8 @@ import {
   ZoteroStatus,
 } from '../types';
 import {
+  EnsureLibraryPaper,
+  GetLibraryIndex,
   GetZoteroPaperDetails,
   ImportZoteroCollection,
   ListZoteroCollections,
@@ -30,6 +34,7 @@ import {
 } from '../../wailsjs/go/main/App';
 import { PaperReaderDrawer } from './PaperReaderDrawer';
 import { LiteratureSynthesisView } from './LiteratureSynthesisView';
+import { InAppPDFReader } from './InAppPDFReader';
 import { backdropMouseDown, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import { useConfirm } from './ConfirmProvider';
 
@@ -69,9 +74,16 @@ export const LiteratureTab: React.FC<Props> = ({
   const [search, setSearch] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Reading & Notes Drawer
+  // Reading & Notes Drawer + In-App PDF Reader
   const [activePaperId, setActivePaperId] = useState<string | null>(null);
   const activePaper = literature.find((l) => l.id === activePaperId) || null;
+  const [inAppReaderPaper, setInAppReaderPaper] = useState<LibraryPaper | null>(null);
+
+  // Shoko Library Picker modal
+  const [showLibPicker, setShowLibPicker] = useState(false);
+  const [libPapers, setLibPapers] = useState<LibraryPaper[]>([]);
+  const [libQuery, setLibQuery] = useState('');
+  useEscapeDismiss(showLibPicker, () => setShowLibPicker(false));
 
   // Metadata Edit modal
   const [editing, setEditing] = useState<LiteratureItem | null>(null);
@@ -142,35 +154,55 @@ export const LiteratureTab: React.FC<Props> = ({
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  const handleQuickOpenPDF = async (item: LiteratureItem, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (item.pdfUri) {
-      onOpenExternal(item.pdfUri);
-      return;
-    }
-    if (item.zoteroKey) {
-      try {
-        const details = await GetZoteroPaperDetails(item.zoteroKey);
-        if (details.pdfUri) {
-          await onSaveLiterature(
-            literature.map((l) =>
-              l.id === item.id
-                ? { ...l, pdfAttachKey: details.pdfAttachKey, pdfUri: details.pdfUri }
-                : l
-            )
-          );
-          onOpenExternal(details.pdfUri);
-          return;
-        }
-      } catch {
-        // fallback below
+  const handleOpenInAppReader = async (item: LiteratureItem, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    try {
+      const libPaper = (await EnsureLibraryPaper(item as any)) as unknown as LibraryPaper;
+      if (libPaper && libPaper.id && item.libraryPaperId !== libPaper.id) {
+        await onSaveLiterature(
+          literature.map((l) => (l.id === item.id ? { ...l, libraryPaperId: libPaper.id } : l))
+        );
       }
+      setInAppReaderPaper(libPaper);
+    } catch (err: any) {
+      setImportBanner(err?.toString() || 'Could not open PDF reader');
     }
-    if (item.zoteroUri) {
-      onOpenExternal(item.zoteroUri);
-    } else if (item.url) {
-      onOpenExternal(item.url);
+  };
+
+  const openLibraryPicker = async () => {
+    setShowLibPicker(true);
+    try {
+      const idx = await GetLibraryIndex();
+      setLibPapers((idx?.papers as unknown as LibraryPaper[]) || []);
+    } catch {
+      setLibPapers([]);
     }
+  };
+
+  const attachFromShokoLibrary = (lp: LibraryPaper) => {
+    setShowLibPicker(false);
+    setEditing({
+      id: `lit-${Date.now()}`,
+      libraryPaperId: lp.id,
+      zoteroKey: lp.zoteroKey || '',
+      citeKey: lp.citeKey,
+      title: lp.title,
+      authors: lp.authors,
+      year: lp.year,
+      venue: lp.venue || '',
+      doi: lp.doi || '',
+      url: lp.url || '',
+      zoteroUri: '',
+      role: 'gap',
+      rqIds: rqFilter ? [rqFilter] : [],
+      summary: lp.summary || '',
+      limitations: lp.limitations || '',
+      evidenceQuote: '',
+      notes: [],
+      tags: lp.tags || [],
+      addedAt: new Date().toISOString(),
+    });
+    setIsNew(true);
   };
 
   const attachFromZotero = async (entry: ZoteroEntry) => {
@@ -360,13 +392,20 @@ export const LiteratureTab: React.FC<Props> = ({
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => (zoteroStatus?.connected ? setShowZotero(true) : onOpenSettings())}
+            onClick={openLibraryPicker}
             className="h-8 inline-flex items-center gap-1.5 px-3 rounded-md text-xs font-medium bg-blue-600 text-white hover:bg-blue-700 shadow-xs transition cursor-pointer"
           >
-            <Database className="w-3.5 h-3.5" />
+            <BookMarked className="w-3.5 h-3.5" />
+            From Library
+          </button>
+          <button
+            onClick={() => (zoteroStatus?.connected ? setShowZotero(true) : onOpenSettings())}
+            className="h-8 inline-flex items-center gap-1.5 px-2.5 rounded-md text-xs font-medium text-zinc-700 bg-white hover:bg-zinc-50 border border-zinc-300 transition cursor-pointer"
+          >
+            <Database className="w-3.5 h-3.5 text-zinc-500" />
             {zoteroStatus?.connected
-              ? `From Zotero (${zoteroStatus.itemCount})`
-              : 'Connect Zotero'}
+              ? `Zotero (${zoteroStatus.itemCount})`
+              : 'Zotero'}
           </button>
           <button
             onClick={openManualAdd}
@@ -444,17 +483,14 @@ export const LiteratureTab: React.FC<Props> = ({
 
                     {/* Right Quick Actions */}
                     <div className="flex items-center gap-1 shrink-0">
-                      {(item.pdfUri || item.zoteroKey || item.url) && (
-                        <button
-                          onClick={(e) => handleQuickOpenPDF(item, e)}
-                          className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-medium text-zinc-700 hover:text-zinc-950 bg-white hover:bg-zinc-100 border border-zinc-200 rounded transition cursor-pointer"
-                          title="Mở PDF & Annotate trong Zotero"
-                        >
-                          <FileText className="w-3 h-3 text-blue-600" />
-                          PDF
-                          <ExternalLink className="w-2.5 h-2.5 text-zinc-400" />
-                        </button>
-                      )}
+                      <button
+                        onClick={(e) => handleOpenInAppReader(item, e)}
+                        className="h-7 inline-flex items-center gap-1 px-2.5 text-[11px] font-medium text-white bg-blue-600 hover:bg-blue-700 rounded transition cursor-pointer"
+                        title="Đọc PDF & Highlight trực tiếp trong Shoko"
+                      >
+                        <FileText className="w-3 h-3" />
+                        Read PDF
+                      </button>
                       <button
                         onClick={(e) => handleCopyCite(item, e)}
                         className="h-7 inline-flex items-center gap-1 px-2 text-[11px] font-mono text-zinc-700 hover:text-zinc-950 bg-white hover:bg-zinc-100 border border-zinc-200 rounded transition cursor-pointer"
@@ -500,6 +536,94 @@ export const LiteratureTab: React.FC<Props> = ({
         </>
       )}
 
+      {/* In-App PDF Reader & Highlight Annotator */}
+      {inAppReaderPaper && (
+        <InAppPDFReader
+          paper={inAppReaderPaper}
+          onPaperUpdated={(updated) => setInAppReaderPaper(updated)}
+          onClose={() => {
+            setInAppReaderPaper(null);
+            onReloadBundle();
+          }}
+        />
+      )}
+
+      {/* Shoko Global Library Picker Modal */}
+      {showLibPicker && (
+        <div
+          onMouseDown={backdropMouseDown(() => setShowLibPicker(false))}
+          className="fixed inset-0 bg-black/30 backdrop-blur-[1px] flex items-center justify-center z-50 p-4"
+        >
+          <div className="bg-white rounded-xl shadow-2xl border border-zinc-200 w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-zinc-200 bg-zinc-50/70 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-900">Pick from Shoko Library</h3>
+              <button
+                onClick={() => setShowLibPicker(false)}
+                className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-zinc-100 bg-zinc-50/40">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={libQuery}
+                  onChange={(e) => setLibQuery(e.target.value)}
+                  placeholder="Search Shoko Library..."
+                  className="w-full h-9 pl-8 pr-3 text-xs bg-white border border-zinc-300 rounded-md focus:outline-none focus:border-blue-600"
+                  autoFocus
+                />
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 px-5">
+              {libPapers
+                .filter((p) => {
+                  if (!libQuery.trim()) return true;
+                  const q = libQuery.toLowerCase();
+                  return (
+                    p.title.toLowerCase().includes(q) ||
+                    p.authors.toLowerCase().includes(q) ||
+                    p.citeKey.toLowerCase().includes(q)
+                  );
+                })
+                .map((lp) => {
+                  const already = literature.some(
+                    (l) => l.libraryPaperId === lp.id || l.citeKey === lp.citeKey
+                  );
+                  return (
+                    <div key={lp.id} className="py-3 flex items-start justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+                          <code className="font-mono text-zinc-700">{lp.citeKey}</code>
+                          {lp.year && <span>· {lp.year}</span>}
+                          {lp.pdfFile && (
+                            <span className="text-emerald-700 font-medium">· Local PDF</span>
+                          )}
+                        </div>
+                        <div className="text-xs font-medium text-zinc-900">{lp.title}</div>
+                        {lp.authors && <div className="text-[11px] text-zinc-500">{lp.authors}</div>}
+                      </div>
+                      <button
+                        disabled={already}
+                        onClick={() => attachFromShokoLibrary(lp)}
+                        className="shrink-0 h-7 px-2.5 text-xs font-medium rounded-md border transition cursor-pointer disabled:opacity-40 bg-white text-zinc-800 hover:bg-blue-600 hover:text-white hover:border-blue-600 border-zinc-300"
+                      >
+                        {already ? 'Linked' : 'Attach'}
+                      </button>
+                    </div>
+                  );
+                })}
+              {libPapers.length === 0 && (
+                <div className="py-10 text-center text-xs text-zinc-400">
+                  Shoko Library đang trống. Mở mục <strong>Library</strong> trên Sidebar để thêm paper từ arXiv, DOI, PDF hoặc Zotero.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Paper Reading & Atomic Notes Drawer */}
       {activePaper && (
         <PaperReaderDrawer
@@ -509,6 +633,11 @@ export const LiteratureTab: React.FC<Props> = ({
           onOpenEditMetadata={() => {
             setEditing({ ...activePaper, rqIds: [...(activePaper.rqIds || [])] });
             setIsNew(false);
+          }}
+          onOpenInAppReader={() => {
+            const target = activePaper;
+            setActivePaperId(null);
+            handleOpenInAppReader(target);
           }}
           onOpenExternal={onOpenExternal}
           onClose={() => setActivePaperId(null)}

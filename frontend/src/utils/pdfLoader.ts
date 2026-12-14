@@ -1,0 +1,23 @@
+import * as pdfjsLib from 'pdfjs-dist';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.mjs',
+  import.meta.url
+).toString();
+
+export async function fetchPDFBytes(pdfFile: string, cacheKey?: string): Promise<Uint8Array> {
+  const url = `/local-pdf/${encodeURIComponent(pdfFile)}${
+    cacheKey ? `?t=${encodeURIComponent(cacheKey)}` : ''
+  }`;
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status} loading PDF`);
+  }
+  const buf = await resp.arrayBuffer();
+  if (buf.byteLength === 0) {
+    throw new Error('PDF file is empty');
+  }
+  return new Uint8Array(buf);
+}
+
+export { pdfjsLib };

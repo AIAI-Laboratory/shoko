@@ -743,17 +743,6 @@ export const OverviewTab: React.FC<Props> = ({
                 </div>
               </div>
               <div className="pt-2 border-t border-zinc-100 space-y-2.5">
-                <div>
-                  <label className="block text-xs font-medium text-zinc-700 mb-1">Overleaf URL</label>
-                  <input
-                    value={metaForm.links.overleafUrl}
-                    onChange={(e) =>
-                      setMetaForm({ ...metaForm, links: { ...metaForm.links, overleafUrl: e.target.value } })
-                    }
-                    placeholder="https://www.overleaf.com/project/..."
-                    className="w-full px-2.5 py-1.5 text-sm border border-zinc-300 rounded-md"
-                  />
-                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-zinc-700 mb-1">Zotero Collection</label>

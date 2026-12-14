@@ -21,6 +21,7 @@ interface Props {
   rqs: ResearchQuestion[];
   onUpdateItem: (updated: LiteratureItem) => Promise<void>;
   onOpenEditMetadata: () => void;
+  onOpenInAppReader?: () => void;
   onOpenExternal: (url: string) => void;
   onClose: () => void;
 }
@@ -38,6 +39,7 @@ export const PaperReaderDrawer: React.FC<Props> = ({
   rqs,
   onUpdateItem,
   onOpenEditMetadata,
+  onOpenInAppReader,
   onOpenExternal,
   onClose,
 }) => {
@@ -69,6 +71,10 @@ export const PaperReaderDrawer: React.FC<Props> = ({
   };
 
   const handleOpenPDF = async () => {
+    if (onOpenInAppReader) {
+      onOpenInAppReader();
+      return;
+    }
     if (item.pdfUri) {
       onOpenExternal(item.pdfUri);
       return;

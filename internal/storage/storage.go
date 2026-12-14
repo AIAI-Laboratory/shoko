@@ -79,6 +79,15 @@ func NewStore(dataDir string) (*Store, error) {
 			if cfg.ZoteroDBPath != "" {
 				s.config.ZoteroDBPath = cfg.ZoteroDBPath
 			}
+			if cfg.WebDAVURL != "" {
+				s.config.WebDAVURL = cfg.WebDAVURL
+			}
+			if cfg.WebDAVUsername != "" {
+				s.config.WebDAVUsername = cfg.WebDAVUsername
+			}
+			if cfg.WebDAVPassword != "" {
+				s.config.WebDAVPassword = cfg.WebDAVPassword
+			}
 			if cfg.Categories != nil {
 				s.config.Categories = cfg.Categories
 			}
@@ -514,18 +523,17 @@ func readExperimentMarkdown(path string) (models.Experiment, error) {
 	return exp, nil
 }
 
-// SeedSampleProject creates a realistic starter research project if none exist.
+// SeedSampleProject creates a realistic starter research project in English.
 func (s *Store) SeedSampleProject() (models.Project, error) {
 	now := nowISO()
 	p := models.Project{
 		Slug:      "adaptive-rag-compression",
 		Title:     "Adaptive Context Compression for Long-Horizon RAG",
-		Objective: "Giảm 60% token context đầu vào cho hệ thống Retrieval-Augmented Generation trên tài liệu dài mà vẫn giữ nguyên hoặc cải thiện độ chính xác F1 và giảm độ trễ suy luận.",
+		Objective: "Reduce input context tokens by 60% for Retrieval-Augmented Generation over long documents while preserving or improving multi-hop F1 accuracy and cutting end-to-end inference latency.",
 		Venue:     "ACL 2027",
 		Deadline:  "2027-02-15",
 		Status:    "active",
 		Links: models.ProjectLinks{
-			OverleafURL:      "https://www.overleaf.com/project/demo-adaptive-rag",
 			ZoteroCollection: "Adaptive-RAG",
 			RepoURL:          "https://github.com/example/adaptive-rag",
 		},
@@ -541,7 +549,7 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 		QuickNotes: []models.QuickNote{
 			{
 				ID:        "idea-1",
-				Content:   "Thử thêm penalty nhẹ cho câu chứa thực thể cầu nối (bridge entities) trong sentence gate để tăng thêm F1 trên MuSiQue 4-hop.",
+				Content:   "Add a soft retention bonus for sentences containing bridge entities in the sentence gate to further lift F1 on 4-hop MuSiQue.",
 				RQID:      "RQ1",
 				Color:     "yellow",
 				Pinned:    true,
@@ -549,7 +557,7 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 			},
 			{
 				ID:        "idea-2",
-				Content:   "Đo thêm peak GPU memory (VRAM) song song với latency để làm bảng phụ trong Appendix.",
+				Content:   "Log peak GPU memory (VRAM) alongside end-to-end latency for the efficiency table in Appendix B.",
 				RQID:      "RQ2",
 				Color:     "sky",
 				Pinned:    false,
@@ -557,8 +565,8 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 			},
 		},
 		Deadlines: []models.DeadlineItem{
-			{ID: "dl-1", Date: "2026-12-18", Title: "Ablation Freeze (RQ2)", Color: "blue", Note: "Chốt toàn bộ chạy thử MiniLM vs DeBERTa-small"},
-			{ID: "dl-2", Date: "2026-12-24", Title: "Internal Draft Review", Color: "emerald", Note: "Gửi bản nháp Overleaf cho advisor góp ý"},
+			{ID: "dl-1", Date: "2026-12-18", Title: "Ablation Freeze (RQ2)", Color: "blue", Note: "Finalize MiniLM-L6 vs DeBERTa-small latency ablations"},
+			{ID: "dl-2", Date: "2026-12-24", Title: "Internal Draft Review", Color: "emerald", Note: "Send compiled LaTeX PDF to advisor for feedback"},
 			{ID: "dl-3", Date: "2026-12-29", Title: "Abstract Submission", Color: "amber", Note: "ACL ARR Abstract due (AoE)"},
 			{ID: "dl-4", Date: "2027-01-10", Title: "Full Paper Submission", Color: "red", Note: "8 pages main + unlimited references"},
 		},
@@ -572,17 +580,17 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 	_ = s.SaveRQs(created.Slug, []models.ResearchQuestion{
 		{
 			ID:          "RQ1",
-			Title:       "Nén ngữ cảnh thích ứng theo độ phức tạp câu hỏi có vượt trội hơn nén cố định không?",
-			Description: "So sánh tỷ lệ nén động (adaptive ratio) với LLMLingua-2 và LongLLMLingua trên 3 bộ dữ liệu multi-hop.",
+			Title:       "Does query-adaptive context compression outperform fixed-ratio pruning on multi-hop QA?",
+			Description: "Compare dynamic budget allocation against LLMLingua-2 and LongLLMLingua across 3 multi-hop and long-document benchmarks.",
 			Status:      "answered",
-			Conclusion:  "Adaptive compression tăng +1.8 F1 trên HotpotQA và +2.3 F1 trên MuSiQue ở cùng ngân sách 40% token.",
+			Conclusion:  "Adaptive compression gains +1.8 F1 on HotpotQA and +2.3 F1 on MuSiQue at the same 40% token budget.",
 		},
 		{
 			ID:          "RQ2",
-			Title:       "Cơ chế lọc câu cấp đoạn (sentence-level gating) ảnh hưởng thế nào đến độ trễ end-to-end?",
-			Description: "Đo tổng latency bao gồm bước nén + prefill LLM để chứng minh tiết kiệm thời gian thực tế.",
+			Title:       "How does sentence-level gating impact end-to-end inference latency?",
+			Description: "Measure total latency (compression + LLM prefill) to verify wall-clock speedups over full-context baselines.",
 			Status:      "investigating",
-			Conclusion:  "Đang hoàn thiện ablation study cho kích thước encoder nhẹ (DeBERTa-small vs MiniLM).",
+			Conclusion:  "Completing lightweight encoder ablation (MiniLM-L6 vs DeBERTa-small).",
 		},
 	})
 
@@ -596,8 +604,8 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 			Venue:         "ACL 2024 Findings",
 			Role:          "baseline",
 			RQIDs:         []string{"RQ1", "RQ2"},
-			Summary:       "Nén prompt ở mức token bằng encoder phân loại nhị phân, nhanh hơn 3-6x so với LLMLingua gốc.",
-			Limitations:   "Tỷ lệ nén cố định dễ cắt nhầm thực thể cầu nối (bridge entities) trong câu hỏi multi-hop.",
+			Summary:       "Distills token-level prompt compression into a bidirectional encoder classifier, running 3-6x faster than perplexity-based LLMLingua.",
+			Limitations:   "Fixed compression ratio often prunes critical bridge entities required for multi-hop reasoning.",
 			EvidenceQuote: "Fixed compression ratio degrades multi-hop reasoning when bridge entities are pruned.",
 			Notes: []models.PaperNote{
 				{
@@ -617,8 +625,8 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 					CreatedAt: now,
 				},
 			},
-			Tags:          []string{"prompt-compression", "token-pruning"},
-			AddedAt:       now,
+			Tags:    []string{"prompt-compression", "token-pruning"},
+			AddedAt: now,
 		},
 		{
 			ID:            "lit-2",
@@ -629,8 +637,8 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 			Venue:         "ACL 2024",
 			Role:          "gap",
 			RQIDs:         []string{"RQ1"},
-			Summary:       "Đưa question-aware compression vào long-context RAG nhưng phụ thuộc vào perplexity của mô hình nhỏ nên tốn latency.",
-			Limitations:   "Tính perplexity bằng small LLM cộng thêm 180-250ms overhead trên ngữ cảnh 8k token.",
+			Summary:       "Introduces question-aware compression for long-context RAG, but relies on small-LLM perplexity scoring which incurs high latency.",
+			Limitations:   "Perplexity scoring with a small LLM adds 180-250ms overhead on 8k-token contexts.",
 			EvidenceQuote: "Perplexity-based scoring adds 180-250ms overhead on 8k-token contexts.",
 			Notes: []models.PaperNote{
 				{
@@ -642,8 +650,8 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 					CreatedAt: now,
 				},
 			},
-			Tags:          []string{"long-context", "rag"},
-			AddedAt:       now,
+			Tags:    []string{"long-context", "rag"},
+			AddedAt: now,
 		},
 	})
 
@@ -713,8 +721,8 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 			"f1":      64.9,
 			"latency": 195,
 		},
-		Takeaway: "Vượt cả Full Context (+0.7 F1) nhờ giảm nhiễu distractors, đồng thời giảm 52% latency.",
-		Notes:    "### Quan sát\n- Bridge entities được giữ lại 96% nhờ sentence-level gate.\n- Không cần tinh chỉnh lại LLM backbone.",
+		Takeaway: "Outperforms Full Context (+0.7 F1) by pruning distractor noise while cutting end-to-end latency by 52%.",
+		Notes:    "### Observations\n- 96% of bridge entities are retained via sentence-level gating.\n- Requires zero fine-tuning of the backbone LLM.",
 	})
 
 	_, _ = s.SaveExperiment(created.Slug, models.Experiment{
@@ -736,8 +744,8 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 			"f1":      42.5,
 			"latency": 212,
 		},
-		Takeaway: "Cải thiện rõ nhất trên câu hỏi 3-hop và 4-hop so với nén cố định.",
-		Notes:    "Cần chạy thêm 2 seed (43, 44) để báo cáo độ lệch chuẩn trong Appendix.",
+		Takeaway: "Largest gains appear on 3-hop and 4-hop compositional queries compared to fixed-ratio pruning.",
+		Notes:    "Run 2 additional random seeds (43, 44) to report standard deviation in the Appendix.",
 	})
 
 	_, _ = s.SaveExperiment(created.Slug, models.Experiment{
@@ -759,26 +767,30 @@ func (s *Store) SeedSampleProject() (models.Project, error) {
 			"f1":      37.4,
 			"latency": 238,
 		},
-		Takeaway: "Đạt F1 cao nhất và nhanh nhất trên tài liệu rất dài.",
-		Notes:    "Đã sẵn sàng đưa vào Table 1 trên Overleaf.",
+		Takeaway: "Achieves both the highest F1 and lowest latency on book-length documents.",
+		Notes:    "Ready to export into Table 1 in LaTeX Studio.",
 	})
 
 	_ = s.SaveDrafts(created.Slug, []models.Draft{
 		{
-			ID:          "draft-main",
-			Title:       "ACL 2027 Main Paper",
-			Kind:        "main",
-			OverleafURL: "https://www.overleaf.com/project/demo-adaptive-rag",
-			Status:      "drafting",
+			ID:        "draft-main",
+			Title:     "ACL 2027 Main Paper",
+			Kind:      "main",
+			PageLimit: "8 pages",
+			Status:    "drafting",
 			Sections: []models.DraftSection{
-				{ID: "sec-1", Name: "1. Introduction", Status: "done", RQIDs: []string{"RQ1"}, Notes: "Đã chốt motivation và Figure 1."},
-				{ID: "sec-2", Name: "2. Related Work", Status: "writing", RQIDs: []string{"RQ1"}, Notes: "Bổ sung so sánh với LLMLingua-2 và LongLLMLingua."},
-				{ID: "sec-3", Name: "3. Method (AdaptiveGate)", Status: "done", RQIDs: []string{"RQ1", "RQ2"}, Notes: "Hoàn thành công thức gating."},
-				{ID: "sec-4", Name: "4. Experiments & Analysis", Status: "writing", RQIDs: []string{"RQ1", "RQ2"}, Notes: "Đã dán Table 1; chờ thêm ablation latency cho RQ2."},
+				{ID: "sec-1", Name: "1. Introduction", Status: "done", RQIDs: []string{"RQ1"}, Notes: "Finalized motivation and Figure 1."},
+				{ID: "sec-2", Name: "2. Related Work", Status: "writing", RQIDs: []string{"RQ1"}, Notes: "Add detailed comparison against LLMLingua-2 and LongLLMLingua."},
+				{ID: "sec-3", Name: "3. Method (AdaptiveGate)", Status: "done", RQIDs: []string{"RQ1", "RQ2"}, Notes: "Completed gating formulation and complexity analysis."},
+				{ID: "sec-4", Name: "4. Experiments & Analysis", Status: "writing", RQIDs: []string{"RQ1", "RQ2"}, Notes: "Inserted Table 1; pending latency ablation for RQ2."},
+			},
+			Todos: []models.DraftTodo{
+				{ID: "todo-1", Text: "Add VRAM comparison table to Appendix B", Done: false},
+				{ID: "todo-2", Text: "Export booktabs Table 1 from Results Matrix", Done: true},
 			},
 			Revisions: []models.DraftRevision{
-				{ID: "rev-1", Label: "v0.1 Outline", Date: "2026-12-01", Note: "Chốt cấu trúc bài và 2 câu hỏi nghiên cứu."},
-				{ID: "rev-2", Label: "v0.2 Main Results", Date: "2026-12-12", Note: "Xuất bảng kết quả chính từ Shoko sang Overleaf."},
+				{ID: "rev-1", Label: "v0.1 Outline", Date: "2026-12-01", Note: "Finalized paper outline and two core research questions."},
+				{ID: "rev-2", Label: "v0.2 Main Results", Date: "2026-12-12", Note: "Exported main benchmark comparison table to LaTeX Studio."},
 			},
 			UpdatedAt: now,
 		},

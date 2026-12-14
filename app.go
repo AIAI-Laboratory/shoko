@@ -3,12 +3,18 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"Shoko/internal/exporter"
+	"Shoko/internal/latex"
+	"Shoko/internal/library"
 	"Shoko/internal/models"
 	"Shoko/internal/storage"
 	"Shoko/internal/zotero"
@@ -19,6 +25,8 @@ import (
 type App struct {
 	ctx   context.Context
 	store *storage.Store
+	lib   *library.Manager
+	tex   *latex.Manager
 }
 
 func NewApp() *App {
@@ -26,14 +34,43 @@ func NewApp() *App {
 }
 
 func (a *App) ensureStore() {
-	if a.store != nil {
-		return
+	if a.store == nil {
+		store, err := storage.NewStore("")
+		if err != nil {
+			panic(fmt.Sprintf("failed to initialize storage: %v", err))
+		}
+		a.store = store
 	}
-	store, err := storage.NewStore("")
-	if err != nil {
-		panic(fmt.Sprintf("failed to initialize storage: %v", err))
+	if a.lib == nil {
+		mgr, err := library.NewManager(a.store.GetConfig().DataDir)
+		if err != nil {
+			panic(fmt.Sprintf("failed to initialize library: %v", err))
+		}
+		a.lib = mgr
 	}
-	a.store = store
+	if a.tex == nil {
+		tm, err := latex.NewManager(a.store.GetConfig().DataDir)
+		if err != nil {
+			panic(fmt.Sprintf("failed to initialize latex workspace: %v", err))
+		}
+		a.tex = tm
+	}
+}
+
+func (a *App) AssetMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/local-pdf/") && a.lib != nil {
+			a.lib.WrapAssetMiddleware(next).ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/local-latex/") && a.tex != nil {
+			a.tex.WrapAssetMiddleware(next).ServeHTTP(w, r)
+			return
+		}
+		if next != nil {
+			next.ServeHTTP(w, r)
+		}
+	})
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -55,6 +92,12 @@ func (a *App) GetConfig() models.AppConfig {
 func (a *App) SaveConfig(cfg models.AppConfig) (models.AppConfig, error) {
 	if err := a.store.SaveConfig(cfg); err != nil {
 		return a.store.GetConfig(), err
+	}
+	if a.lib != nil {
+		_ = a.lib.SetDataDir(a.store.GetConfig().DataDir)
+	}
+	if a.tex != nil {
+		_ = a.tex.SetDataDir(a.store.GetConfig().DataDir)
 	}
 	return a.store.GetConfig(), nil
 }
@@ -278,4 +321,811 @@ func (a *App) ImportZoteroCollection(slug, collectionKey, defaultRole string) (i
 		}
 	}
 	return added, nil
+}
+
+// --- Global Paper Library & In-App PDF Annotator ---
+
+func (a *App) GetLibraryIndex() (models.LibraryIndex, error) {
+	a.ensureStore()
+	return a.lib.LoadIndex()
+}
+
+func (a *App) SaveLibraryFolders(folders []models.LibraryFolder) ([]models.LibraryFolder, error) {
+	a.ensureStore()
+	return a.lib.SaveFolders(folders)
+}
+
+func (a *App) SaveLibraryPaper(p models.LibraryPaper) (models.LibraryPaper, error) {
+	a.ensureStore()
+	return a.lib.UpsertPaper(p)
+}
+
+func (a *App) DeleteLibraryPaper(paperID string) error {
+	a.ensureStore()
+	return a.lib.DeletePaper(paperID)
+}
+
+func (a *App) GetLibraryHighlights(paperID string) ([]models.LibraryHighlight, error) {
+	a.ensureStore()
+	return a.lib.GetHighlights(paperID)
+}
+
+func (a *App) SaveLibraryHighlights(paperID string, list []models.LibraryHighlight) error {
+	a.ensureStore()
+	return a.lib.SaveHighlights(paperID, list)
+}
+
+// ImportPaperByIdentifier fetches metadata (+ arXiv PDF if available) by arXiv ID/URL or DOI.
+func (a *App) ImportPaperByIdentifier(identifier, folderID string) (models.LibraryPaper, error) {
+	a.ensureStore()
+	paper, pdfBytes, err := library.FetchByIdentifier(identifier, nil)
+	if err != nil {
+		return models.LibraryPaper{}, err
+	}
+	paper.FolderID = folderID
+	saved, err := a.lib.UpsertPaper(paper)
+	if err != nil {
+		return saved, err
+	}
+	if len(pdfBytes) > 0 {
+		if withPDF, err := a.lib.AttachPDFBytes(saved.ID, pdfBytes); err == nil {
+			saved = withPDF
+		}
+	}
+	return saved, nil
+}
+
+// ImportBibTeXToLibrary parses raw BibTeX entries (pasted text) into the Global Library.
+func (a *App) ImportBibTeXToLibrary(rawBib, folderID string) (int, error) {
+	a.ensureStore()
+	parsed := library.ParseBibTeX(rawBib)
+	if len(parsed) == 0 {
+		return 0, fmt.Errorf("no valid BibTeX entries found")
+	}
+	idx, _ := a.lib.LoadIndex()
+	existingCite := make(map[string]bool)
+	for _, p := range idx.Papers {
+		if p.CiteKey != "" {
+			existingCite[strings.ToLower(p.CiteKey)] = true
+		}
+	}
+	added := 0
+	for _, p := range parsed {
+		if p.CiteKey != "" && existingCite[strings.ToLower(p.CiteKey)] {
+			continue
+		}
+		p.FolderID = folderID
+		if _, err := a.lib.UpsertPaper(p); err == nil {
+			existingCite[strings.ToLower(p.CiteKey)] = true
+			added++
+		}
+	}
+	return added, nil
+}
+
+// ChooseAndImportBibFile opens a native macOS file dialog for a .bib file and imports its entries.
+func (a *App) ChooseAndImportBibFile(folderID string) (int, error) {
+	if a.ctx == nil {
+		return 0, fmt.Errorf("app not initialized")
+	}
+	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Import BibTeX (.bib) File",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "BibTeX (*.bib)", Pattern: "*.bib"},
+		},
+	})
+	if err != nil || path == "" {
+		return 0, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return a.ImportBibTeXToLibrary(string(raw), folderID)
+}
+
+// ChooseAndAttachPDF opens a native macOS file dialog to copy a local PDF into Shoko's library.
+func (a *App) ChooseAndAttachPDF(paperID string) (models.LibraryPaper, error) {
+	a.ensureStore()
+	if a.ctx == nil {
+		return models.LibraryPaper{}, fmt.Errorf("app not initialized")
+	}
+	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select PDF File",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "PDF Document (*.pdf)", Pattern: "*.pdf"},
+		},
+	})
+	if err != nil || path == "" {
+		return models.LibraryPaper{}, err
+	}
+	return a.lib.AttachPDFFromPath(paperID, path)
+}
+
+// UploadPDFToNewPaper creates a new LibraryPaper from a dropped/selected PDF (base64) + filename.
+func (a *App) UploadPDFToNewPaper(filename, dataBase64, folderID string) (models.LibraryPaper, error) {
+	a.ensureStore()
+	title := strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename))
+	title = strings.ReplaceAll(title, "_", " ")
+	p, err := a.lib.UpsertPaper(models.LibraryPaper{
+		FolderID: folderID,
+		ItemType: "article",
+		Title:    title,
+		Year:     strconv.Itoa(time.Now().Year()),
+	})
+	if err != nil {
+		return p, err
+	}
+	return a.lib.AttachPDFBase64(p.ID, dataBase64)
+}
+
+func (a *App) AttachPDFBase64ToPaper(paperID, dataBase64 string) (models.LibraryPaper, error) {
+	a.ensureStore()
+	return a.lib.AttachPDFBase64(paperID, dataBase64)
+}
+
+// GetPaperBibTeX returns formatted BibTeX for one paper.
+func (a *App) GetPaperBibTeX(paperID string) (string, error) {
+	a.ensureStore()
+	idx, err := a.lib.LoadIndex()
+	if err != nil {
+		return "", err
+	}
+	for _, p := range idx.Papers {
+		if p.ID == paperID {
+			return library.FormatBibTeX(p), nil
+		}
+	}
+	return "", fmt.Errorf("paper not found")
+}
+
+// ExportLibraryBibTeX exports BibTeX for all papers (or filtered by folderID).
+func (a *App) ExportLibraryBibTeX(folderID string) (string, error) {
+	a.ensureStore()
+	idx, err := a.lib.LoadIndex()
+	if err != nil {
+		return "", err
+	}
+	var list []models.LibraryPaper
+	for _, p := range idx.Papers {
+		if folderID != "" && p.FolderID != folderID {
+			continue
+		}
+		list = append(list, p)
+	}
+	return library.ExportBibTeX(list), nil
+}
+
+// SyncAllFromZotero mirrors the entire Zotero collection hierarchy (multi-level folders),
+// all papers (with full metadata & folder assignment), and attaches local/API/WebDAV PDFs + highlights.
+func (a *App) SyncAllFromZotero() (models.ZoteroSyncReport, error) {
+	a.ensureStore()
+	reader := a.zoteroReader()
+
+	cols, err := reader.ListCollections()
+	if err != nil {
+		return models.ZoteroSyncReport{}, err
+	}
+	entries, err := reader.ListAllItems()
+	if err != nil {
+		return models.ZoteroSyncReport{}, err
+	}
+
+	idx, err := a.lib.LoadIndex()
+	if err != nil {
+		return models.ZoteroSyncReport{}, err
+	}
+
+	// 1. Merge Zotero collections hierarchy into Library folders (preserving non-Zotero custom folders)
+	colDepth := make(map[string]int, len(cols))
+	zotFolders := make([]models.LibraryFolder, 0, len(cols))
+	for _, c := range cols {
+		colDepth[c.Key] = c.Depth
+		parentID := ""
+		if c.ParentKey != "" {
+			parentID = "zcol-" + c.ParentKey
+		}
+		zotFolders = append(zotFolders, models.LibraryFolder{
+			ID:       "zcol-" + c.Key,
+			Name:     c.Name,
+			ParentID: parentID,
+		})
+	}
+	mergedFolders := make([]models.LibraryFolder, 0, len(idx.Folders)+len(zotFolders))
+	for _, f := range idx.Folders {
+		if !strings.HasPrefix(f.ID, "zcol-") {
+			mergedFolders = append(mergedFolders, f)
+		}
+	}
+	mergedFolders = append(mergedFolders, zotFolders...)
+	idx.Folders = mergedFolders
+
+	// 2. Upsert all Zotero papers in memory and map each to its deepest Zotero collection
+	byZotIdx := make(map[string]int, len(idx.Papers))
+	for i, p := range idx.Papers {
+		if p.ZoteroKey != "" {
+			byZotIdx[p.ZoteroKey] = i
+		}
+	}
+
+	report := models.ZoteroSyncReport{
+		CollectionsSynced: len(cols),
+	}
+	now := time.Now().Format(time.RFC3339)
+
+	var needPDFIDs []struct {
+		paperID   string
+		zoteroKey string
+	}
+
+	for i, e := range entries {
+		bestFolderID := ""
+		bestDepth := -1
+		for _, ck := range e.CollectionKeys {
+			if d, ok := colDepth[ck]; ok && d > bestDepth {
+				bestDepth = d
+				bestFolderID = "zcol-" + ck
+			}
+		}
+
+		normType := "article"
+		lowType := strings.ToLower(e.ItemType)
+		if strings.Contains(lowType, "conference") || strings.Contains(lowType, "proceeding") {
+			normType = "inproceedings"
+		} else if strings.Contains(lowType, "book") {
+			normType = "book"
+		} else if strings.Contains(lowType, "preprint") {
+			normType = "misc"
+		}
+
+		if existingPos, ok := byZotIdx[e.Key]; ok {
+			p := &idx.Papers[existingPos]
+			changed := false
+			if bestFolderID != "" && p.FolderID != bestFolderID {
+				p.FolderID = bestFolderID
+				changed = true
+			}
+			if e.Abstract != "" && p.Summary == "" {
+				p.Summary = e.Abstract
+				p.Abstract = e.Abstract
+				changed = true
+			}
+			if e.Volume != "" && p.Volume == "" {
+				p.Volume = e.Volume
+				changed = true
+			}
+			if e.Pages != "" && p.Pages == "" {
+				p.Pages = e.Pages
+				changed = true
+			}
+			if e.Publisher != "" && p.Publisher == "" {
+				p.Publisher = e.Publisher
+				changed = true
+			}
+			if len(e.Tags) > 0 && len(p.Tags) == 0 {
+				p.Tags = e.Tags
+				changed = true
+			}
+			if changed {
+				p.UpdatedAt = now
+				report.PapersUpdated++
+			}
+			if p.PDFFile == "" {
+				needPDFIDs = append(needPDFIDs, struct {
+					paperID   string
+					zoteroKey string
+				}{paperID: p.ID, zoteroKey: e.Key})
+			}
+			continue
+		}
+
+		newID := fmt.Sprintf("lib-%d-%d", time.Now().UnixNano()/1e6, i)
+		tags := e.Tags
+		if tags == nil {
+			tags = []string{}
+		}
+		paper := models.LibraryPaper{
+			ID:        newID,
+			FolderID:  bestFolderID,
+			CiteKey:   e.CiteKey,
+			ItemType:  normType,
+			Title:     e.Title,
+			Authors:   e.Authors,
+			Year:      e.Year,
+			Venue:     e.Venue,
+			Publisher: e.Publisher,
+			Volume:    e.Volume,
+			Pages:     e.Pages,
+			Abstract:  e.Abstract,
+			Summary:   e.Abstract,
+			DOI:       e.DOI,
+			URL:       e.URL,
+			ZoteroKey: e.Key,
+			Tags:      tags,
+			AddedAt:   now,
+			UpdatedAt: now,
+		}
+		idx.Papers = append(idx.Papers, paper)
+		byZotIdx[e.Key] = len(idx.Papers) - 1
+		report.PapersAdded++
+		needPDFIDs = append(needPDFIDs, struct {
+			paperID   string
+			zoteroKey string
+		}{paperID: newID, zoteroKey: e.Key})
+	}
+
+	if err := a.lib.SaveIndex(idx); err != nil {
+		return report, err
+	}
+
+	// 3. Attach available PDFs & highlights concurrently (bounded 6 workers)
+	if len(needPDFIDs) > 0 {
+		type job struct {
+			paperID   string
+			zoteroKey string
+		}
+		jobs := make(chan job, len(needPDFIDs))
+		for _, item := range needPDFIDs {
+			jobs <- job{paperID: item.paperID, zoteroKey: item.zoteroKey}
+		}
+		close(jobs)
+
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		workers := 6
+		if len(needPDFIDs) < workers {
+			workers = len(needPDFIDs)
+		}
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range jobs {
+					details, err := reader.GetPaperDetails(j.zoteroKey)
+					if err != nil || details.PDFAttachKey == "" {
+						continue
+					}
+					attached := false
+					if localPDF := reader.ResolveLocalPDFPath(details.PDFAttachKey); localPDF != "" {
+						if _, err := a.lib.AttachPDFFromPath(j.paperID, localPDF); err == nil {
+							attached = true
+						}
+					}
+					if !attached {
+						if pdfBytes, err := reader.FetchPDFBytesViaAPI(details.PDFAttachKey); err == nil && len(pdfBytes) > 0 {
+							if _, err := a.lib.AttachPDFBytes(j.paperID, pdfBytes); err == nil {
+								attached = true
+							}
+						}
+					}
+					if !attached {
+						if wd := a.webdavConfig(); wd.Enabled() {
+							if pdfBytes, err := zotero.FetchPDFFromWebDAV(wd, details.PDFAttachKey); err == nil && len(pdfBytes) > 0 {
+								if _, err := a.lib.AttachPDFBytes(j.paperID, pdfBytes); err == nil {
+									attached = true
+								}
+							}
+						}
+					}
+					if attached {
+						mu.Lock()
+						report.PDFsAttached++
+						mu.Unlock()
+					}
+					if len(details.Annotations) > 0 {
+						var hl []models.LibraryHighlight
+						for _, ann := range details.Annotations {
+							pg, _ := strconv.Atoi(ann.Page)
+							if pg <= 0 {
+								pg = 1
+							}
+							hl = append(hl, models.LibraryHighlight{
+								ID:        ann.ID,
+								Page:      pg,
+								Text:      ann.Content,
+								Comment:   ann.Comment,
+								Color:     "yellow",
+								Kind:      "highlight",
+								CreatedAt: ann.CreatedAt,
+							})
+						}
+						_ = a.lib.SaveHighlights(j.paperID, hl)
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	finalIdx, _ := a.lib.LoadIndex()
+	report.TotalPapers = len(finalIdx.Papers)
+	return report, nil
+}
+
+// ImportZoteroToLibrary copies papers (and their local PDF files + highlights!) from Zotero into Shoko's Library.
+func (a *App) ImportZoteroToLibrary(collectionKey, targetFolderID string) (int, error) {
+	a.ensureStore()
+	reader := a.zoteroReader()
+	entries, err := reader.SearchItems("", collectionKey, 200)
+	if err != nil {
+		return 0, err
+	}
+
+	idx, _ := a.lib.LoadIndex()
+	existingZot := make(map[string]models.LibraryPaper)
+	for _, p := range idx.Papers {
+		if p.ZoteroKey != "" {
+			existingZot[p.ZoteroKey] = p
+		}
+	}
+
+	added := 0
+	for _, e := range entries {
+		if existing, ok := existingZot[e.Key]; ok {
+			// Backfill PDF from Local/API/WebDAV if the paper was previously imported without a PDF
+			if existing.PDFFile == "" {
+				updated := a.tryCopyZoteroPDFToPaper(existing, e.Key, "")
+				if updated.PDFFile != "" {
+					added++
+				}
+			}
+			continue
+		}
+		normType := "article"
+		if strings.Contains(strings.ToLower(e.ItemType), "conference") || strings.Contains(strings.ToLower(e.ItemType), "proceeding") {
+			normType = "inproceedings"
+		}
+		saved, err := a.lib.UpsertPaper(models.LibraryPaper{
+			FolderID:  targetFolderID,
+			CiteKey:   e.CiteKey,
+			ItemType:  normType,
+			Title:     e.Title,
+			Authors:   e.Authors,
+			Year:      e.Year,
+			Venue:     e.Venue,
+			DOI:       e.DOI,
+			URL:       e.URL,
+			ZoteroKey: e.Key,
+			Tags:      e.Tags,
+		})
+		if err != nil {
+			continue
+		}
+
+		// Copy PDF attachment (Local / Zotero API / WebDAV) + highlights into Shoko Library if available!
+		if details, err := reader.GetPaperDetails(e.Key); err == nil && details.PDFAttachKey != "" {
+			saved = a.tryCopyZoteroPDFToPaper(saved, e.Key, details.PDFAttachKey)
+			if len(details.Annotations) > 0 {
+				var hl []models.LibraryHighlight
+				for _, ann := range details.Annotations {
+					pg, _ := strconv.Atoi(ann.Page)
+					if pg <= 0 {
+						pg = 1
+					}
+					hl = append(hl, models.LibraryHighlight{
+						ID:        ann.ID,
+						Page:      pg,
+						Text:      ann.Content,
+						Comment:   ann.Comment,
+						Color:     "yellow",
+						Kind:      "highlight",
+						CreatedAt: ann.CreatedAt,
+					})
+				}
+				_ = a.lib.SaveHighlights(saved.ID, hl)
+			}
+		}
+
+		existingZot[e.Key] = saved
+		added++
+	}
+	return added, nil
+}
+
+// LinkLibraryPaperToProject attaches a LibraryPaper into a Research Project's Literature list.
+func (a *App) LinkLibraryPaperToProject(paperID, projectSlug, role string) error {
+	a.ensureStore()
+	idx, err := a.lib.LoadIndex()
+	if err != nil {
+		return err
+	}
+	var found *models.LibraryPaper
+	for i := range idx.Papers {
+		if idx.Papers[i].ID == paperID {
+			found = &idx.Papers[i]
+			break
+		}
+	}
+	if found == nil {
+		return fmt.Errorf("library paper not found")
+	}
+	bundle, err := a.store.LoadProjectBundle(projectSlug)
+	if err != nil {
+		return err
+	}
+	for _, l := range bundle.Literature {
+		if l.LibraryPaperID == found.ID || (found.CiteKey != "" && l.CiteKey == found.CiteKey) {
+			return nil // already linked
+		}
+	}
+	if role == "" {
+		role = "gap"
+	}
+	item := models.LiteratureItem{
+		ID:             fmt.Sprintf("lit-%d", time.Now().UnixNano()/1e6),
+		LibraryPaperID: found.ID,
+		ZoteroKey:      found.ZoteroKey,
+		CiteKey:        found.CiteKey,
+		Title:          found.Title,
+		Authors:        found.Authors,
+		Year:           found.Year,
+		Venue:          found.Venue,
+		DOI:            found.DOI,
+		URL:            found.URL,
+		Role:           role,
+		Summary:        found.Summary,
+		Limitations:    found.Limitations,
+		Tags:           found.Tags,
+		Notes:          []models.PaperNote{},
+		AddedAt:        time.Now().Format(time.RFC3339),
+	}
+	updated := append([]models.LiteratureItem{item}, bundle.Literature...)
+	return a.store.SaveLiterature(projectSlug, updated)
+}
+
+// EnsureLibraryPaper finds or creates a Global Library entry for a project LiteratureItem,
+// automatically copying its Zotero PDF into Shoko's local library if available.
+func (a *App) EnsureLibraryPaper(lit models.LiteratureItem) (models.LibraryPaper, error) {
+	a.ensureStore()
+	idx, err := a.lib.LoadIndex()
+	if err != nil {
+		return models.LibraryPaper{}, err
+	}
+	for _, p := range idx.Papers {
+		if (lit.LibraryPaperID != "" && p.ID == lit.LibraryPaperID) ||
+			(lit.ZoteroKey != "" && p.ZoteroKey == lit.ZoteroKey) ||
+			(lit.CiteKey != "" && strings.EqualFold(p.CiteKey, lit.CiteKey)) {
+			// If PDF is still missing on an existing entry and Zotero has it, copy it now!
+			if p.PDFFile == "" && (lit.ZoteroKey != "" || lit.PDFAttachKey != "") {
+				p = a.tryCopyZoteroPDFToPaper(p, lit.ZoteroKey, lit.PDFAttachKey)
+			}
+			return p, nil
+		}
+	}
+
+	created, err := a.lib.UpsertPaper(models.LibraryPaper{
+		CiteKey:     lit.CiteKey,
+		ItemType:    "article",
+		Title:       lit.Title,
+		Authors:     lit.Authors,
+		Year:        lit.Year,
+		Venue:       lit.Venue,
+		DOI:         lit.DOI,
+		URL:         lit.URL,
+		Summary:     lit.Summary,
+		Limitations: lit.Limitations,
+		ZoteroKey:   lit.ZoteroKey,
+		Tags:        lit.Tags,
+	})
+	if err != nil {
+		return created, err
+	}
+	if lit.ZoteroKey != "" || lit.PDFAttachKey != "" {
+		created = a.tryCopyZoteroPDFToPaper(created, lit.ZoteroKey, lit.PDFAttachKey)
+	}
+	return created, nil
+}
+
+func (a *App) webdavConfig() zotero.WebDAVConfig {
+	a.ensureStore()
+	cfg := a.store.GetConfig()
+	return zotero.WebDAVConfig{
+		URL:      cfg.WebDAVURL,
+		Username: cfg.WebDAVUsername,
+		Password: cfg.WebDAVPassword,
+	}
+}
+
+// VerifyWebDAV tests the given WebDAV server URL and credentials.
+func (a *App) VerifyWebDAV(rawURL, username, password string) (string, error) {
+	return zotero.VerifyWebDAV(zotero.WebDAVConfig{
+		URL:      rawURL,
+		Username: username,
+		Password: password,
+	})
+}
+
+// SyncPaperPDFFromZotero fetches a single Library paper's PDF from Zotero (Local / API / WebDAV).
+func (a *App) SyncPaperPDFFromZotero(paperID string) (models.LibraryPaper, error) {
+	a.ensureStore()
+	idx, err := a.lib.LoadIndex()
+	if err != nil {
+		return models.LibraryPaper{}, err
+	}
+	for _, p := range idx.Papers {
+		if p.ID == paperID {
+			if p.ZoteroKey == "" {
+				return p, fmt.Errorf("paper is not linked to a Zotero item")
+			}
+			updated := a.tryCopyZoteroPDFToPaper(p, p.ZoteroKey, "")
+			if updated.PDFFile == "" {
+				return updated, fmt.Errorf("could not locate PDF in local Zotero or WebDAV")
+			}
+			return updated, nil
+		}
+	}
+	return models.LibraryPaper{}, fmt.Errorf("paper not found")
+}
+
+// SyncMissingPDFsFromWebDAV scans all Zotero-linked Library papers missing a local PDF
+// and fetches them from Local Zotero / Zotero API / WebDAV.
+func (a *App) SyncMissingPDFsFromWebDAV() (int, error) {
+	a.ensureStore()
+	idx, err := a.lib.LoadIndex()
+	if err != nil {
+		return 0, err
+	}
+	synced := 0
+	for _, p := range idx.Papers {
+		if p.PDFFile != "" || p.ZoteroKey == "" {
+			continue
+		}
+		updated := a.tryCopyZoteroPDFToPaper(p, p.ZoteroKey, "")
+		if updated.PDFFile != "" {
+			synced++
+		}
+	}
+	return synced, nil
+}
+
+func (a *App) tryCopyZoteroPDFToPaper(p models.LibraryPaper, zoteroKey, pdfAttachKey string) models.LibraryPaper {
+	reader := a.zoteroReader()
+	attachKey := pdfAttachKey
+	if attachKey == "" && zoteroKey != "" {
+		if details, err := reader.GetPaperDetails(zoteroKey); err == nil {
+			attachKey = details.PDFAttachKey
+		}
+	}
+	if attachKey == "" {
+		return p
+	}
+	if localPDF := reader.ResolveLocalPDFPath(attachKey); localPDF != "" {
+		if updated, err := a.lib.AttachPDFFromPath(p.ID, localPDF); err == nil {
+			return updated
+		}
+	}
+	if pdfBytes, err := reader.FetchPDFBytesViaAPI(attachKey); err == nil && len(pdfBytes) > 0 {
+		if updated, err := a.lib.AttachPDFBytes(p.ID, pdfBytes); err == nil {
+			return updated
+		}
+	}
+	if wd := a.webdavConfig(); wd.Enabled() {
+		if pdfBytes, err := zotero.FetchPDFFromWebDAV(wd, attachKey); err == nil && len(pdfBytes) > 0 {
+			if updated, err := a.lib.AttachPDFBytes(p.ID, pdfBytes); err == nil {
+				return updated
+			}
+		}
+	}
+	return p
+}
+
+// --- Built-in Overleaf-Style LaTeX Workspace ---
+
+func (a *App) GetLatexEngine() string {
+	name, _ := latex.DetectEngine()
+	return name
+}
+
+func (a *App) ListLatexDocs() ([]models.LatexDoc, error) {
+	a.ensureStore()
+	return a.tex.ListDocs()
+}
+
+func (a *App) CreateLatexDoc(title, template, projectSlug string, tags []string) (models.LatexDoc, error) {
+	a.ensureStore()
+	return a.tex.CreateDoc(title, template, projectSlug, tags)
+}
+
+func (a *App) UpdateLatexDocMeta(docID, title, projectSlug string, tags []string) (models.LatexDoc, error) {
+	a.ensureStore()
+	return a.tex.UpdateDocMeta(docID, title, projectSlug, tags)
+}
+
+func (a *App) ListLatexVersions(docID string) ([]models.LatexVersion, error) {
+	a.ensureStore()
+	return a.tex.ListVersions(docID)
+}
+
+func (a *App) CreateLatexVersion(docID, label, note string) (models.LatexVersion, error) {
+	a.ensureStore()
+	return a.tex.CreateVersion(docID, label, note, false)
+}
+
+func (a *App) PreviewLatexVersionFile(docID, versionID, relPath string) (string, error) {
+	a.ensureStore()
+	return a.tex.PreviewVersionFile(docID, versionID, relPath)
+}
+
+func (a *App) RestoreLatexVersion(docID, versionID string) error {
+	a.ensureStore()
+	return a.tex.RestoreVersion(docID, versionID)
+}
+
+func (a *App) DeleteLatexVersion(docID, versionID string) error {
+	a.ensureStore()
+	return a.tex.DeleteVersion(docID, versionID)
+}
+
+func (a *App) DeleteLatexDoc(docID string) error {
+	a.ensureStore()
+	return a.tex.DeleteDoc(docID)
+}
+
+func (a *App) ListLatexFiles(docID string) ([]models.LatexFileNode, error) {
+	a.ensureStore()
+	return a.tex.ListFiles(docID)
+}
+
+func (a *App) ReadLatexFile(docID, relPath string) (string, error) {
+	a.ensureStore()
+	return a.tex.ReadFile(docID, relPath)
+}
+
+func (a *App) WriteLatexFile(docID, relPath, content string) error {
+	a.ensureStore()
+	return a.tex.WriteFile(docID, relPath, content)
+}
+
+func (a *App) CreateLatexNode(docID, relPath string, isDir bool) error {
+	a.ensureStore()
+	return a.tex.CreateNode(docID, relPath, isDir)
+}
+
+func (a *App) DeleteLatexNode(docID, relPath string) error {
+	a.ensureStore()
+	return a.tex.DeleteNode(docID, relPath)
+}
+
+func (a *App) ChooseAndUploadLatexAsset(docID, targetSubDir string) (string, error) {
+	a.ensureStore()
+	if a.ctx == nil {
+		return "", fmt.Errorf("app not initialized")
+	}
+	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Add Image, Style, or LaTeX File",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "LaTeX & Assets (*.png, *.jpg, *.pdf, *.eps, *.tex, *.bib, *.cls, *.sty)", Pattern: "*.png;*.jpg;*.jpeg;*.pdf;*.eps;*.tex;*.bib;*.cls;*.sty"},
+		},
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return a.tex.CopyAsset(docID, path, targetSubDir)
+}
+
+func (a *App) SyncLibraryBibToLatexDoc(docID string) (int, error) {
+	a.ensureStore()
+	idx, err := a.lib.LoadIndex()
+	if err != nil {
+		return 0, err
+	}
+	bib := library.ExportBibTeX(idx.Papers)
+	if err := a.tex.WriteFile(docID, "references.bib", bib); err != nil {
+		return 0, err
+	}
+	return len(idx.Papers), nil
+}
+
+func (a *App) CompileLatexDoc(docID, mainFile string) (models.LatexCompileResult, error) {
+	a.ensureStore()
+	return a.tex.Compile(docID, mainFile)
+}
+
+func (a *App) RevealLatexDocInFinder(docID string) error {
+	a.ensureStore()
+	dir, err := a.tex.DocDirPath(docID)
+	if err != nil {
+		return err
+	}
+	return exec.Command("open", dir).Start()
 }

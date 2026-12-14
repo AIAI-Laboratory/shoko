@@ -78,6 +78,54 @@ func (r *Reader) GetPaperDetails(zoteroKey string) (models.ZoteroPaperDetails, e
 	return r.getPaperDetailsSQLite(zoteroKey)
 }
 
+// ResolveLocalPDFPath locates the PDF file inside ~/Zotero/storage/<pdfAttachKey>/ if present on disk.
+func (r *Reader) ResolveLocalPDFPath(pdfAttachKey string) string {
+	pdfAttachKey = strings.TrimSpace(pdfAttachKey)
+	if pdfAttachKey == "" || strings.Contains(pdfAttachKey, "..") || strings.Contains(pdfAttachKey, "/") {
+		return ""
+	}
+	var candidateRoots []string
+	if r.dbPath != "" {
+		candidateRoots = append(candidateRoots, filepath.Dir(r.dbPath))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidateRoots = append(candidateRoots, filepath.Join(home, "Zotero"))
+	}
+	for _, root := range candidateRoots {
+		dir := filepath.Join(root, "storage", pdfAttachKey)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".pdf") {
+				return filepath.Join(dir, e.Name())
+			}
+		}
+	}
+	return ""
+}
+
+// FetchPDFBytesViaAPI streams the raw PDF attachment from Zotero 7 Local API (/users/0/items/<key>/file).
+func (r *Reader) FetchPDFBytesViaAPI(pdfAttachKey string) ([]byte, error) {
+	if strings.TrimSpace(pdfAttachKey) == "" {
+		return nil, fmt.Errorf("empty attachment key")
+	}
+	resp, err := r.apiGet(fmt.Sprintf("/users/0/items/%s/file", url.PathEscape(pdfAttachKey)))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) < 5 || string(data[:4]) != "%PDF" {
+		return nil, fmt.Errorf("response is not a valid PDF")
+	}
+	return data, nil
+}
+
 type apiChildItem struct {
 	Key  string `json:"key"`
 	Data struct {
@@ -233,10 +281,15 @@ type apiItem struct {
 		ProceedingsTitle string       `json:"proceedingsTitle"`
 		ConferenceName   string       `json:"conferenceName"`
 		BookTitle        string       `json:"bookTitle"`
+		Publisher        string       `json:"publisher"`
+		Volume           string       `json:"volume"`
+		Pages            string       `json:"pages"`
+		AbstractNote     string       `json:"abstractNote"`
 		DOI              string       `json:"DOI"`
 		URL              string       `json:"url"`
 		Extra            string       `json:"extra"`
 		Tags             []apiTag     `json:"tags"`
+		Collections      []string     `json:"collections"`
 	} `json:"data"`
 }
 
@@ -459,22 +512,147 @@ func (r *Reader) searchItemsAPI(query string, collectionKey string, limit int) (
 		}
 
 		entries = append(entries, models.ZoteroEntry{
-			ItemID:        idx + 1,
-			Key:           key,
-			ItemType:      d.ItemType,
-			Title:         d.Title,
-			Authors:       authorsStr,
-			Year:          year,
-			Venue:         venue,
-			DOI:           d.DOI,
-			URL:           d.URL,
-			CiteKey:       resolveCiteKey(d.Extra, firstLast, year, d.Title, key),
-			ZoteroURI:     fmt.Sprintf("zotero://select/library/items/%s", key),
-			Tags:          tags,
-			CollectionIDs: []int{},
+			ItemID:         idx + 1,
+			Key:            key,
+			ItemType:       d.ItemType,
+			Title:          d.Title,
+			Authors:        authorsStr,
+			Year:           year,
+			Venue:          venue,
+			Publisher:      d.Publisher,
+			Volume:         d.Volume,
+			Pages:          d.Pages,
+			Abstract:       d.AbstractNote,
+			DOI:            d.DOI,
+			URL:            d.URL,
+			CiteKey:        resolveCiteKey(d.Extra, firstLast, year, d.Title, key),
+			ZoteroURI:      fmt.Sprintf("zotero://select/library/items/%s", key),
+			Tags:           tags,
+			CollectionIDs:  []int{},
+			CollectionKeys: d.Collections,
 		})
 	}
 	return entries, nil
+}
+
+// ListAllItems paginates through the entire Zotero library (supporting 500+ items)
+// via Local API first, falling back to SQLite snapshot.
+func (r *Reader) ListAllItems() ([]models.ZoteroEntry, error) {
+	if r.apiURL != "" {
+		if items, err := r.listAllItemsAPI(); err == nil {
+			return items, nil
+		}
+	}
+	return r.searchItemsSQLite("", "", 10000)
+}
+
+func (r *Reader) listAllItemsAPI() ([]models.ZoteroEntry, error) {
+	const pageSize = 100
+	var all []models.ZoteroEntry
+	for start := 0; start < 10000; start += pageSize {
+		params := url.Values{}
+		params.Set("limit", strconv.Itoa(pageSize))
+		params.Set("start", strconv.Itoa(start))
+		params.Set("sort", "dateModified")
+		params.Set("direction", "desc")
+
+		resp, err := r.apiGet("/users/0/items/top?" + params.Encode())
+		if err != nil {
+			if start == 0 {
+				return nil, err
+			}
+			break
+		}
+		var raw []apiItem
+		decErr := json.NewDecoder(resp.Body).Decode(&raw)
+		resp.Body.Close()
+		if decErr != nil {
+			if start == 0 {
+				return nil, decErr
+			}
+			break
+		}
+		if len(raw) == 0 {
+			break
+		}
+
+		for idx, it := range raw {
+			d := it.Data
+			if d.ItemType == "attachment" || d.ItemType == "note" || d.ItemType == "annotation" {
+				continue
+			}
+			if strings.TrimSpace(d.Title) == "" {
+				continue
+			}
+			venue := firstNonEmpty(d.PublicationTitle, d.ProceedingsTitle, d.ConferenceName, d.BookTitle)
+			year := extractYear(d.Date)
+
+			var authors []string
+			firstLast := ""
+			for _, c := range d.Creators {
+				name := strings.TrimSpace(c.Name)
+				if name == "" {
+					name = strings.TrimSpace(strings.TrimSpace(c.FirstName) + " " + strings.TrimSpace(c.LastName))
+				}
+				if name != "" {
+					authors = append(authors, name)
+				}
+				if firstLast == "" {
+					if strings.TrimSpace(c.LastName) != "" {
+						firstLast = strings.TrimSpace(c.LastName)
+					} else if name != "" {
+						parts := strings.Fields(name)
+						firstLast = parts[len(parts)-1]
+					}
+				}
+			}
+			authorsStr := strings.Join(authors, ", ")
+			if len(authors) > 4 {
+				authorsStr = strings.Join(authors[:3], ", ") + ", et al."
+			}
+
+			tags := make([]string, 0, len(d.Tags))
+			for _, t := range d.Tags {
+				if t.Tag != "" {
+					tags = append(tags, t.Tag)
+				}
+			}
+			sort.Strings(tags)
+
+			key := it.Key
+			if key == "" {
+				key = d.Key
+			}
+			all = append(all, models.ZoteroEntry{
+				ItemID:         start + idx + 1,
+				Key:            key,
+				ItemType:       d.ItemType,
+				Title:          d.Title,
+				Authors:        authorsStr,
+				Year:           year,
+				Venue:          venue,
+				Publisher:      d.Publisher,
+				Volume:         d.Volume,
+				Pages:          d.Pages,
+				Abstract:       d.AbstractNote,
+				DOI:            d.DOI,
+				URL:            d.URL,
+				CiteKey:        resolveCiteKey(d.Extra, firstLast, year, d.Title, key),
+				ZoteroURI:      fmt.Sprintf("zotero://select/library/items/%s", key),
+				Tags:           tags,
+				CollectionIDs:  []int{},
+				CollectionKeys: d.Collections,
+			})
+		}
+
+		if len(raw) < pageSize {
+			break
+		}
+	}
+	if all == nil {
+		all = []models.ZoteroEntry{}
+	}
+	return all, nil
 }
 
 func firstNonEmpty(vals ...string) string {

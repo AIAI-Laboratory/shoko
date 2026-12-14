@@ -18,6 +18,9 @@ export namespace models {
 	    dataDir: string;
 	    zoteroApiUrl: string;
 	    zoteroDbPath: string;
+	    webdavUrl?: string;
+	    webdavUsername?: string;
+	    webdavPassword?: string;
 	    categories?: Category[];
 	
 	    static createFrom(source: any = {}) {
@@ -29,6 +32,9 @@ export namespace models {
 	        this.dataDir = source["dataDir"];
 	        this.zoteroApiUrl = source["zoteroApiUrl"];
 	        this.zoteroDbPath = source["zoteroDbPath"];
+	        this.webdavUrl = source["webdavUrl"];
+	        this.webdavUsername = source["webdavUsername"];
+	        this.webdavPassword = source["webdavPassword"];
 	        this.categories = this.convertValues(source["categories"], Category);
 	    }
 	
@@ -295,11 +301,30 @@ export namespace models {
 	        this.note = source["note"];
 	    }
 	}
+	export class DraftTodo {
+	    id: string;
+	    text: string;
+	    done: boolean;
+	    createdAt?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DraftTodo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.text = source["text"];
+	        this.done = source["done"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
 	export class DraftSection {
 	    id: string;
 	    name: string;
 	    status: string;
 	    rqIds: string[];
+	    assets?: string;
 	    notes: string;
 	
 	    static createFrom(source: any = {}) {
@@ -312,6 +337,7 @@ export namespace models {
 	        this.name = source["name"];
 	        this.status = source["status"];
 	        this.rqIds = source["rqIds"];
+	        this.assets = source["assets"];
 	        this.notes = source["notes"];
 	    }
 	}
@@ -320,8 +346,10 @@ export namespace models {
 	    title: string;
 	    kind: string;
 	    overleafUrl: string;
+	    pageLimit?: string;
 	    status: string;
 	    sections: DraftSection[];
+	    todos?: DraftTodo[];
 	    revisions: DraftRevision[];
 	    updatedAt: string;
 	
@@ -335,8 +363,10 @@ export namespace models {
 	        this.title = source["title"];
 	        this.kind = source["kind"];
 	        this.overleafUrl = source["overleafUrl"];
+	        this.pageLimit = source["pageLimit"];
 	        this.status = source["status"];
 	        this.sections = this.convertValues(source["sections"], DraftSection);
+	        this.todos = this.convertValues(source["todos"], DraftTodo);
 	        this.revisions = this.convertValues(source["revisions"], DraftRevision);
 	        this.updatedAt = source["updatedAt"];
 	    }
@@ -359,6 +389,7 @@ export namespace models {
 		    return a;
 		}
 	}
+	
 	
 	
 	export class Experiment {
@@ -399,6 +430,267 @@ export namespace models {
 	        this.updatedAt = source["updatedAt"];
 	    }
 	}
+	export class HighlightRect {
+	    x: number;
+	    y: number;
+	    w: number;
+	    h: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new HighlightRect(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.x = source["x"];
+	        this.y = source["y"];
+	        this.w = source["w"];
+	        this.h = source["h"];
+	    }
+	}
+	export class LatexCompileResult {
+	    ok: boolean;
+	    pdfFile?: string;
+	    log: string;
+	    engine: string;
+	    durationMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LatexCompileResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.pdfFile = source["pdfFile"];
+	        this.log = source["log"];
+	        this.engine = source["engine"];
+	        this.durationMs = source["durationMs"];
+	    }
+	}
+	export class LatexDoc {
+	    id: string;
+	    projectSlug?: string;
+	    title: string;
+	    mainFile: string;
+	    template?: string;
+	    tags?: string[];
+	    createdAt: string;
+	    updatedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LatexDoc(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.projectSlug = source["projectSlug"];
+	        this.title = source["title"];
+	        this.mainFile = source["mainFile"];
+	        this.template = source["template"];
+	        this.tags = source["tags"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class LatexFileNode {
+	    path: string;
+	    name: string;
+	    isDir: boolean;
+	    size: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LatexFileNode(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.name = source["name"];
+	        this.isDir = source["isDir"];
+	        this.size = source["size"];
+	    }
+	}
+	export class LatexVersion {
+	    id: string;
+	    label: string;
+	    note?: string;
+	    auto?: boolean;
+	    hash?: string;
+	    files: string[];
+	    createdAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LatexVersion(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.label = source["label"];
+	        this.note = source["note"];
+	        this.auto = source["auto"];
+	        this.hash = source["hash"];
+	        this.files = source["files"];
+	        this.createdAt = source["createdAt"];
+	    }
+	}
+	export class LibraryFolder {
+	    id: string;
+	    name: string;
+	    parentId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LibraryFolder(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.parentId = source["parentId"];
+	    }
+	}
+	export class LibraryHighlight {
+	    id: string;
+	    page: number;
+	    text: string;
+	    comment?: string;
+	    color: string;
+	    kind: string;
+	    rects?: HighlightRect[];
+	    createdAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LibraryHighlight(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.page = source["page"];
+	        this.text = source["text"];
+	        this.comment = source["comment"];
+	        this.color = source["color"];
+	        this.kind = source["kind"];
+	        this.rects = this.convertValues(source["rects"], HighlightRect);
+	        this.createdAt = source["createdAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LibraryPaper {
+	    id: string;
+	    folderId?: string;
+	    citeKey: string;
+	    itemType: string;
+	    title: string;
+	    authors: string;
+	    year: string;
+	    venue?: string;
+	    publisher?: string;
+	    volume?: string;
+	    issue?: string;
+	    pages?: string;
+	    issn?: string;
+	    language?: string;
+	    doi?: string;
+	    arxivId?: string;
+	    url?: string;
+	    abstract?: string;
+	    summary?: string;
+	    limitations?: string;
+	    bibtex?: string;
+	    pdfFile?: string;
+	    zoteroKey?: string;
+	    tags?: string[];
+	    addedAt: string;
+	    updatedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LibraryPaper(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.folderId = source["folderId"];
+	        this.citeKey = source["citeKey"];
+	        this.itemType = source["itemType"];
+	        this.title = source["title"];
+	        this.authors = source["authors"];
+	        this.year = source["year"];
+	        this.venue = source["venue"];
+	        this.publisher = source["publisher"];
+	        this.volume = source["volume"];
+	        this.issue = source["issue"];
+	        this.pages = source["pages"];
+	        this.issn = source["issn"];
+	        this.language = source["language"];
+	        this.doi = source["doi"];
+	        this.arxivId = source["arxivId"];
+	        this.url = source["url"];
+	        this.abstract = source["abstract"];
+	        this.summary = source["summary"];
+	        this.limitations = source["limitations"];
+	        this.bibtex = source["bibtex"];
+	        this.pdfFile = source["pdfFile"];
+	        this.zoteroKey = source["zoteroKey"];
+	        this.tags = source["tags"];
+	        this.addedAt = source["addedAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class LibraryIndex {
+	    folders: LibraryFolder[];
+	    papers: LibraryPaper[];
+	
+	    static createFrom(source: any = {}) {
+	        return new LibraryIndex(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.folders = this.convertValues(source["folders"], LibraryFolder);
+	        this.papers = this.convertValues(source["papers"], LibraryPaper);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class PaperNote {
 	    id: string;
 	    kind: string;
@@ -429,6 +721,7 @@ export namespace models {
 	}
 	export class LiteratureItem {
 	    id: string;
+	    libraryPaperId?: string;
 	    zoteroKey: string;
 	    pdfAttachKey: string;
 	    pdfUri: string;
@@ -456,6 +749,7 @@ export namespace models {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
+	        this.libraryPaperId = source["libraryPaperId"];
 	        this.zoteroKey = source["zoteroKey"];
 	        this.pdfAttachKey = source["pdfAttachKey"];
 	        this.pdfUri = source["pdfUri"];
@@ -692,12 +986,17 @@ export namespace models {
 	    authors: string;
 	    year: string;
 	    venue: string;
+	    publisher?: string;
+	    volume?: string;
+	    pages?: string;
+	    abstract?: string;
 	    doi: string;
 	    url: string;
 	    citeKey: string;
 	    zoteroUri: string;
 	    tags: string[];
 	    collectionIds: number[];
+	    collectionKeys?: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new ZoteroEntry(source);
@@ -714,12 +1013,17 @@ export namespace models {
 	        this.authors = source["authors"];
 	        this.year = source["year"];
 	        this.venue = source["venue"];
+	        this.publisher = source["publisher"];
+	        this.volume = source["volume"];
+	        this.pages = source["pages"];
+	        this.abstract = source["abstract"];
 	        this.doi = source["doi"];
 	        this.url = source["url"];
 	        this.citeKey = source["citeKey"];
 	        this.zoteroUri = source["zoteroUri"];
 	        this.tags = source["tags"];
 	        this.collectionIds = source["collectionIds"];
+	        this.collectionKeys = source["collectionKeys"];
 	    }
 	}
 	export class ZoteroPaperDetails {
@@ -778,6 +1082,26 @@ export namespace models {
 	        this.itemCount = source["itemCount"];
 	        this.collectionCount = source["collectionCount"];
 	        this.error = source["error"];
+	    }
+	}
+	export class ZoteroSyncReport {
+	    collectionsSynced: number;
+	    papersAdded: number;
+	    papersUpdated: number;
+	    pdfsAttached: number;
+	    totalPapers: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ZoteroSyncReport(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.collectionsSynced = source["collectionsSynced"];
+	        this.papersAdded = source["papersAdded"];
+	        this.papersUpdated = source["papersUpdated"];
+	        this.pdfsAttached = source["pdfsAttached"];
+	        this.totalPapers = source["totalPapers"];
 	    }
 	}
 

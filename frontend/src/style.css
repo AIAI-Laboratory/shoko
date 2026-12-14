@@ -73,3 +73,17 @@ input[type="number"]::-webkit-outer-spin-button {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(113, 113, 122, 0.6);
 }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.textLayer ::selection {
+  background: transparent !important;
+  color: transparent !important;
+}
+
+.latex-pdf-textlayer ::selection {
+  background: rgba(59, 130, 246, 0.26) !important;
+  color: transparent !important;
+}

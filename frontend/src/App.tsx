@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  type LucideIcon,
   Plus,
   Settings,
   Trash2,
@@ -14,6 +15,18 @@ import {
   ChevronDown,
   Edit3,
   Check,
+  BookMarked,
+  Search,
+  FileCode2,
+  ArrowLeft,
+  History,
+  RefreshCw,
+  LayoutDashboard,
+  BookOpenText,
+  Database,
+  FlaskConical,
+  Table2,
+  FilePenLine,
 } from 'lucide-react';
 import {
   ActiveTab,
@@ -23,6 +36,9 @@ import {
   ComparisonMatrix,
   Draft,
   Experiment,
+  LatexDoc,
+  LibraryFolder,
+  LibraryIndex,
   LiteratureItem,
   Project,
   ProjectBundle,
@@ -30,12 +46,17 @@ import {
   ZoteroStatus,
 } from './types';
 import {
+  CreateLatexDoc,
   CreateProject,
   DeleteExperiment,
+  DeleteLatexDoc,
   DeleteProject,
   GetComparisonMatrix,
   GetConfig,
+  GetLatexEngine,
+  GetLibraryIndex,
   GetZoteroStatus,
+  ListLatexDocs,
   ListProjects,
   LoadProjectBundle,
   OpenExternal,
@@ -44,10 +65,13 @@ import {
   SaveConfig,
   SaveDrafts,
   SaveExperiment,
+  SaveLibraryFolders,
+  SaveLibraryPaper,
   SaveLiterature,
   SaveProject,
   SaveRQs,
   SeedSampleProject,
+  SyncAllFromZotero,
 } from '../wailsjs/go/main/App';
 import { OverviewTab } from './components/OverviewTab';
 import { LiteratureTab } from './components/LiteratureTab';
@@ -55,9 +79,13 @@ import { DatasetsTab } from './components/DatasetsTab';
 import { ExperimentsTab } from './components/ExperimentsTab';
 import { MatrixTab } from './components/MatrixTab';
 import { DraftsTab } from './components/DraftsTab';
+import { LibraryView } from './components/LibraryView';
+import { LatexDashboard } from './components/LatexDashboard';
+import { LatexWorkspace } from './components/LatexWorkspace';
 import { SettingsModal } from './components/SettingsModal';
 import { backdropMouseDown, useEscapeDismiss } from './hooks/useEscapeDismiss';
 import { useConfirm } from './components/ConfirmProvider';
+import { WindowToggleMaximise } from '../wailsjs/runtime/runtime';
 
 const TAB_ORDER: ActiveTab[] = ['overview', 'literature', 'datasets', 'experiments', 'matrix', 'drafts'];
 
@@ -72,6 +100,31 @@ export default function App() {
   const [zoteroStatus, setZoteroStatus] = useState<ZoteroStatus | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<string>('');
+  const [workspaceMode, setWorkspaceMode] = useState<'project' | 'library' | 'latex'>('project');
+  const [libraryIndex, setLibraryIndex] = useState<LibraryIndex>({ folders: [], papers: [] });
+  const [selectedLibFolder, setSelectedLibFolder] = useState<string>('__all__');
+  const [selectedLibTag, setSelectedLibTag] = useState<string>('');
+  const [tagFilterQuery, setTagFilterQuery] = useState<string>('');
+  const [openLibTabIds, setOpenLibTabIds] = useState<string[]>([]);
+  const [activeLibTab, setActiveLibTab] = useState<string>('__library__');
+  const [collapsedLibFolders, setCollapsedLibFolders] = useState<Record<string, boolean>>({});
+  const [creatingSubFolderParentId, setCreatingSubFolderParentId] = useState<string | null>(null);
+  const [newLibFolderName, setNewLibFolderName] = useState('');
+  const [syncingZoteroAll, setSyncingZoteroAll] = useState(false);
+
+  // Built-in Overleaf-style LaTeX Workspace state
+  const [latexEngine, setLatexEngine] = useState<string>('');
+  const [latexDocs, setLatexDocs] = useState<LatexDoc[]>([]);
+  const [selectedLatexDocId, setSelectedLatexDocId] = useState<string>(''); // '' = All Documents Dashboard
+  const [historyTrigger, setHistoryTrigger] = useState(0);
+  const [showLatexMenu, setShowLatexMenu] = useState(false);
+  useEscapeDismiss(showLatexMenu, () => setShowLatexMenu(false));
+  const [showNewLatex, setShowNewLatex] = useState(false);
+  useEscapeDismiss(showNewLatex, () => setShowNewLatex(false));
+  const [newLatexTitle, setNewLatexTitle] = useState('');
+  const [newLatexTemplate, setNewLatexTemplate] = useState('conference');
+  const [newLatexProjectSlug, setNewLatexProjectSlug] = useState('');
+  const [newLatexTagsStr, setNewLatexTagsStr] = useState('');
   const [bundle, setBundle] = useState<ProjectBundle | null>(null);
   const [matrix, setMatrix] = useState<ComparisonMatrix | null>(null);
 
@@ -104,11 +157,312 @@ export default function App() {
     setTimeout(() => setToast(''), 2200);
   };
 
+  const refreshLibrary = async () => {
+    try {
+      const idx = (await GetLibraryIndex()) as unknown as LibraryIndex;
+      setLibraryIndex({
+        folders: idx?.folders || [],
+        papers: idx?.papers || [],
+      });
+    } catch {
+      setLibraryIndex({ folders: [], papers: [] });
+    }
+  };
+
+  const handleSyncAllZotero = async () => {
+    if (syncingZoteroAll) return;
+    setSyncingZoteroAll(true);
+    notify('Syncing Zotero collections & papers...');
+    try {
+      const rep = (await SyncAllFromZotero()) as any;
+      await refreshLibrary();
+      notify(
+        `Synced ${rep.collectionsSynced} collections · +${rep.papersAdded} papers · ${rep.pdfsAttached} PDFs`
+      );
+    } catch (err: any) {
+      notify(`Zotero sync failed: ${err}`);
+    } finally {
+      setSyncingZoteroAll(false);
+    }
+  };
+
+  const openNewLatexModal = (presetProjectSlug?: string, presetTitle?: string) => {
+    setNewLatexTitle(presetTitle || '');
+    setNewLatexTemplate('conference');
+    setNewLatexProjectSlug(presetProjectSlug || '');
+    setNewLatexTagsStr('');
+    setShowNewLatex(true);
+  };
+
+  const openLatexDoc = (docId: string) => {
+    setSelectedLatexDocId(docId);
+    setWorkspaceMode('latex');
+  };
+
+  const refreshLatex = async (preferredDocId?: string) => {
+    try {
+      const [docs, eng] = await Promise.all([ListLatexDocs(), GetLatexEngine()]);
+      const list = (docs as unknown as LatexDoc[]) || [];
+      setLatexDocs(list);
+      setLatexEngine(eng || '');
+      if (preferredDocId !== undefined) {
+        setSelectedLatexDocId(list.some((d) => d.id === preferredDocId) ? preferredDocId : '');
+      } else if (selectedLatexDocId && !list.some((d) => d.id === selectedLatexDocId)) {
+        setSelectedLatexDocId('');
+      }
+    } catch {
+      setLatexDocs([]);
+    }
+  };
+
+  const handleCreateLatexDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newLatexTitle.trim()) return;
+    const tags = newLatexTagsStr
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const created = (await CreateLatexDoc(
+      newLatexTitle.trim(),
+      newLatexTemplate,
+      newLatexProjectSlug,
+      tags
+    )) as unknown as LatexDoc;
+    setShowNewLatex(false);
+    setShowLatexMenu(false);
+    setNewLatexTitle('');
+    setNewLatexTagsStr('');
+    await refreshLatex(created.id);
+    setWorkspaceMode('latex');
+    notify('LaTeX document created');
+  };
+
+  const handleDeleteLatexDoc = async (doc: LatexDoc, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const ok = await confirm({
+      title: `Delete "${doc.title}"?`,
+      message: 'This deletes the LaTeX document and all .tex/.bib/figure files inside it.',
+    });
+    if (!ok) return;
+    await DeleteLatexDoc(doc.id);
+    await refreshLatex();
+    notify('Document deleted');
+  };
+
+  const handleOpenPaperTab = (paperId: string) => {
+    setOpenLibTabIds((prev) => (prev.includes(paperId) ? prev : [...prev, paperId]));
+    setActiveLibTab(paperId);
+  };
+
+  const handleClosePaperTab = (paperId: string) => {
+    setOpenLibTabIds((prev) => {
+      const idx = prev.indexOf(paperId);
+      const next = prev.filter((id) => id !== paperId);
+      if (activeLibTab === paperId) {
+        const fallback = next[Math.max(0, idx - 1)] || '__library__';
+        setActiveLibTab(fallback);
+      }
+      return next;
+    });
+  };
+
+  const getDescendantFolderIds = (rootId: string): Set<string> => {
+    const result = new Set<string>([rootId]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const f of libraryIndex.folders) {
+        if (f.parentId && result.has(f.parentId) && !result.has(f.id)) {
+          result.add(f.id);
+          added = true;
+        }
+      }
+    }
+    return result;
+  };
+
+  const handleCreateLibFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newLibFolderName.trim()) return;
+    const parentId = creatingSubFolderParentId || '';
+    const fld: LibraryFolder = {
+      id: `fld-${Date.now()}`,
+      name: newLibFolderName.trim(),
+      parentId: parentId || undefined,
+    };
+    await SaveLibraryFolders([...libraryIndex.folders, fld] as any);
+    if (parentId) {
+      setCollapsedLibFolders((prev) => ({ ...prev, [parentId]: false }));
+    }
+    setNewLibFolderName('');
+    setCreatingSubFolderParentId(null);
+    setSelectedLibFolder(fld.id);
+    setActiveLibTab('__library__');
+    await refreshLibrary();
+    notify('Folder created');
+  };
+
+  const handleDeleteLibFolder = async (fld: LibraryFolder, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const toRemove = getDescendantFolderIds(fld.id);
+    const ok = await confirm({
+      title: `Delete folder "${fld.name}"?`,
+      message:
+        toRemove.size > 1
+          ? `This folder and ${toRemove.size - 1} sub-folder(s) will be removed. Papers inside will remain in My Library.`
+          : 'Papers inside will remain in My Library.',
+    });
+    if (!ok) return;
+    for (const p of libraryIndex.papers.filter((x) => x.folderId && toRemove.has(x.folderId))) {
+      await SaveLibraryPaper({ ...p, folderId: '' } as any);
+    }
+    await SaveLibraryFolders(libraryIndex.folders.filter((x) => !toRemove.has(x.id)) as any);
+    if (toRemove.has(selectedLibFolder)) setSelectedLibFolder('__all__');
+    await refreshLibrary();
+    notify('Folder deleted');
+  };
+
+  const allLibraryTags = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of libraryIndex.papers) {
+      for (const t of p.tags || []) {
+        const clean = t.trim();
+        if (clean) counts.set(clean, (counts.get(clean) || 0) + 1);
+      }
+    }
+    const q = tagFilterQuery.trim().toLowerCase();
+    return Array.from(counts.entries())
+      .filter(([tag]) => !q || tag.toLowerCase().includes(q))
+      .sort((a, b) => a[0].localeCompare(b[0]));
+  }, [libraryIndex.papers, tagFilterQuery]);
+
+  const renderLibraryFolderTree = (parentId: string, depth: number): React.ReactNode => {
+    const children = libraryIndex.folders
+      .filter((f) => (f.parentId || '') === parentId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return (
+      <>
+        {children.map((fld) => {
+          const active = selectedLibFolder === fld.id && activeLibTab === '__library__';
+          const hasChildren = libraryIndex.folders.some((c) => (c.parentId || '') === fld.id);
+          const collapsed = !!collapsedLibFolders[fld.id];
+          const descendants = getDescendantFolderIds(fld.id);
+          const cnt = libraryIndex.papers.filter((p) => p.folderId && descendants.has(p.folderId)).length;
+
+          return (
+            <div key={fld.id}>
+              <div
+                onClick={() => {
+                  setSelectedLibFolder(fld.id);
+                  setActiveLibTab('__library__');
+                }}
+                style={{ paddingLeft: `${8 + depth * 14}px` }}
+                className={`group flex items-center justify-between pr-1.5 py-1 rounded-md text-[12px] cursor-pointer transition ${
+                  active
+                    ? 'bg-blue-600/12 text-blue-700 font-medium'
+                    : 'text-zinc-700 hover:bg-zinc-200/50'
+                }`}
+              >
+                <div className="flex items-center gap-1 min-w-0 flex-1">
+                  {hasChildren ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCollapsedLibFolders((prev) => ({ ...prev, [fld.id]: !prev[fld.id] }));
+                      }}
+                      className="p-0.5 -ml-1 text-zinc-400 hover:text-zinc-700 cursor-pointer shrink-0"
+                    >
+                      {collapsed ? (
+                        <ChevronRight className="w-3 h-3" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3" />
+                      )}
+                    </button>
+                  ) : (
+                    <span className="w-3 shrink-0" />
+                  )}
+                  <Folder
+                    className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-blue-600' : 'text-zinc-500'}`}
+                  />
+                  <span className="truncate">{fld.name}</span>
+                </div>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCreatingSubFolderParentId(fld.id);
+                      setNewLibFolderName('');
+                      setCollapsedLibFolders((prev) => ({ ...prev, [fld.id]: false }));
+                    }}
+                    className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-400 hover:text-blue-600 cursor-pointer"
+                    title={`New sub-folder in ${fld.name}`}
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => handleDeleteLibFolder(fld, e)}
+                    className="opacity-0 group-hover:opacity-100 p-0.5 text-zinc-400 hover:text-red-600 cursor-pointer"
+                    title="Delete folder"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                  <span
+                    className={`text-[10.5px] tabular-nums ml-0.5 ${
+                      active ? 'text-blue-600/80' : 'text-zinc-400'
+                    }`}
+                  >
+                    {cnt}
+                  </span>
+                </div>
+              </div>
+
+              {creatingSubFolderParentId === fld.id && (
+                <form
+                  onSubmit={handleCreateLibFolder}
+                  style={{ paddingLeft: `${22 + depth * 14}px` }}
+                  className="pr-1.5 py-1"
+                >
+                  <div className="flex items-center gap-1 bg-white border border-blue-500 rounded-md px-1.5 py-0.5 shadow-2xs">
+                    <Folder className="w-3 h-3 text-zinc-400 shrink-0" />
+                    <input
+                      value={newLibFolderName}
+                      onChange={(e) => setNewLibFolderName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setCreatingSubFolderParentId(null);
+                          setNewLibFolderName('');
+                        }
+                      }}
+                      placeholder="Sub-folder..."
+                      className="flex-1 min-w-0 text-[11.5px] bg-transparent focus:outline-none text-zinc-900"
+                      autoFocus
+                    />
+                    <button type="submit" className="p-0.5 text-blue-600 hover:text-blue-800 cursor-pointer">
+                      <Check className="w-3 h-3" />
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {hasChildren && !collapsed && renderLibraryFolderTree(fld.id, depth + 1)}
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
   const refreshAll = async (preferredSlug?: string) => {
     const [cfg, zst, list] = await Promise.all([
       GetConfig(),
       GetZoteroStatus(),
       ListProjects(),
+      refreshLibrary(),
+      refreshLatex(),
     ]);
     const parsedCfg = cfg as unknown as AppConfig;
     setConfig({ ...parsedCfg, categories: parsedCfg?.categories || [] });
@@ -207,6 +561,7 @@ export default function App() {
   }, []);
 
   const selectProject = async (slug: string) => {
+    setWorkspaceMode('project');
     setSelectedSlug(slug);
     setRqFilter('');
     setDatasetFilter('all');
@@ -315,6 +670,7 @@ export default function App() {
     }
     setShowNewProject(false);
     setNewProjForm({ categoryId: '', title: '', venue: '', objective: '', overleafUrl: '' });
+    setWorkspaceMode('project');
     setActiveTab('overview');
     await refreshAll((created as unknown as Project).slug);
     notify('Project created');
@@ -323,6 +679,7 @@ export default function App() {
   const handleCreateSampleProject = async () => {
     const created = await SeedSampleProject();
     setShowNewProject(false);
+    setWorkspaceMode('project');
     setActiveTab('overview');
     await refreshAll((created as unknown as Project).slug);
     notify('Sample project created');
@@ -403,13 +760,13 @@ export default function App() {
     setActiveTab('experiments');
   };
 
-  const tabs: { id: ActiveTab; label: string; count?: number }[] = [
-    { id: 'overview', label: 'Overview', count: bundle?.rqs.length },
-    { id: 'literature', label: 'Literature', count: bundle?.literature.length },
-    { id: 'datasets', label: 'Datasets', count: bundle?.project.datasets.length },
-    { id: 'experiments', label: 'Experiments', count: bundle?.experiments.length },
-    { id: 'matrix', label: 'Results Matrix', count: matrix?.rows.length },
-    { id: 'drafts', label: 'Drafts', count: bundle?.drafts.length },
+  const tabs: { id: ActiveTab; label: string; icon: LucideIcon; count?: number }[] = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard, count: bundle?.rqs.length },
+    { id: 'literature', label: 'Literature', icon: BookOpenText, count: bundle?.literature.length },
+    { id: 'datasets', label: 'Datasets', icon: Database, count: bundle?.project.datasets.length },
+    { id: 'experiments', label: 'Experiments', icon: FlaskConical, count: bundle?.experiments.length },
+    { id: 'matrix', label: 'Results Matrix', icon: Table2, count: matrix?.rows.length },
+    { id: 'drafts', label: 'Drafts', icon: FilePenLine, count: bundle?.drafts.length },
   ];
 
   const knownCategoryIds = new Set(categories.map((c) => c.id));
@@ -418,7 +775,7 @@ export default function App() {
   );
 
   const renderProjectRow = (p: Project) => {
-    const active = p.slug === selectedSlug;
+    const active = workspaceMode === 'project' && p.slug === selectedSlug;
     return (
       <div
         key={p.slug}
@@ -458,13 +815,584 @@ export default function App() {
     );
   };
 
-  return (
-    <div className="h-screen w-screen flex bg-white text-zinc-900 select-none">
-      {/* macOS Sidebar */}
-      <aside className="w-60 shrink-0 bg-[#f6f6f7] border-r border-zinc-200/90 flex flex-col">
-        {/* Traffic light inset drag region */}
-        <div className="h-11 mac-drag shrink-0" />
+  const readingPDFTab = workspaceMode === 'library' && activeLibTab !== '__library__';
+  const activeLatexDoc = selectedLatexDocId
+    ? latexDocs.find((d) => d.id === selectedLatexDocId) || null
+    : null;
+  const currentProjectLatexDocs = bundle
+    ? latexDocs.filter((d) => d.projectSlug === bundle.project.slug)
+    : [];
 
+  return (
+    <div className="h-screen w-screen flex flex-col bg-white text-zinc-900 select-none">
+      {/* Unified Full-Width macOS Titlebar + Tab Strip */}
+      <header
+        onDoubleClick={(e) => {
+          const target = e.target as HTMLElement;
+          if (target.closest('button, input, select, [data-tab-item]')) return;
+          WindowToggleMaximise();
+        }}
+        className={`h-11 mac-drag border-b border-zinc-200 flex items-center justify-between gap-2 shrink-0 ${
+          workspaceMode === 'library'
+            ? 'pl-[88px] pr-3 pt-1.5 bg-[#f2f2f3]'
+            : 'pr-5 bg-white'
+        }`}
+      >
+        {workspaceMode === 'latex' ? (
+          activeLatexDoc ? (
+            <div className="flex-1 flex items-center justify-between h-full min-w-0 pl-[88px] gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedLatexDocId('')}
+                className="mac-no-drag h-7 px-2 rounded-md text-xs font-medium text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                All documents
+              </button>
+
+              <div className="mac-no-drag relative min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setShowLatexMenu((v) => !v)}
+                  className="h-7 px-3 rounded-md text-[12.5px] font-semibold text-zinc-900 hover:bg-zinc-100 inline-flex items-center gap-1.5 max-w-md cursor-pointer transition"
+                >
+                  <span className="truncate">{activeLatexDoc.title}</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                </button>
+
+                {showLatexMenu && (
+                  <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-80 bg-white rounded-lg shadow-xl border border-zinc-200 z-50 overflow-hidden">
+                    <div className="px-3 py-2 border-b border-zinc-100 flex items-center justify-between bg-zinc-50/70">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                        Switch Document ({latexDocs.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowLatexMenu(false);
+                          openNewLatexModal(activeLatexDoc.projectSlug);
+                        }}
+                        className="text-[11px] font-medium text-emerald-600 hover:text-emerald-700 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        New
+                      </button>
+                    </div>
+                    <div className="max-h-64 overflow-y-auto divide-y divide-zinc-100">
+                      {latexDocs.map((d) => {
+                        const active = activeLatexDoc.id === d.id;
+                        return (
+                          <div
+                            key={d.id}
+                            onClick={() => {
+                              setSelectedLatexDocId(d.id);
+                              setShowLatexMenu(false);
+                            }}
+                            className={`group px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
+                              active ? 'bg-emerald-50/70 text-emerald-900 font-medium' : 'hover:bg-zinc-50 text-zinc-800'
+                            }`}
+                          >
+                            <span className="text-xs truncate">{d.title}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => handleDeleteLatexDoc(d, e)}
+                              className="opacity-0 group-hover:opacity-100 p-1 text-zinc-400 hover:text-red-600 cursor-pointer shrink-0"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setHistoryTrigger((n) => n + 1)}
+                className="mac-no-drag h-7 px-2.5 rounded-md text-xs font-medium text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                title="View Version History & Restore"
+              >
+                <History className="w-3.5 h-3.5 text-emerald-600" />
+                History
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center h-full min-w-0">
+              <div className="w-[17rem] shrink-0 h-full pl-[88px] pr-3 flex items-center border-r border-zinc-200/90 bg-[#f6f6f7] text-[12px] font-semibold text-zinc-500 tracking-tight truncate">
+                LaTeX Studio
+              </div>
+              <div className="flex items-center gap-2 pl-5 text-xs text-zinc-500">
+                <FileCode2 className="w-4 h-4 text-emerald-600" />
+                <span className="font-semibold text-zinc-900">Documents</span>
+                {latexEngine && (
+                  <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500 border border-zinc-200/80">
+                    {latexEngine}
+                  </span>
+                )}
+              </div>
+            </div>
+          )
+        ) : workspaceMode === 'library' ? (
+          <div className="flex items-end gap-1 h-full min-w-0 flex-1 overflow-x-auto overflow-y-hidden no-scrollbar">
+            {/* Pinned My Library tab */}
+            <button
+              type="button"
+              data-tab-item
+              onClick={() => setActiveLibTab('__library__')}
+              className={`mac-no-drag h-full px-3 rounded-t-md text-[12px] inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer border-x border-t ${
+                activeLibTab === '__library__'
+                  ? 'bg-white border-zinc-200/90 text-zinc-950 font-semibold -mb-px pb-px'
+                  : 'bg-transparent border-transparent text-zinc-600 hover:bg-zinc-200/60 hover:text-zinc-900'
+              }`}
+            >
+              <BookMarked className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span>My Library</span>
+            </button>
+
+            {/* Open PDF Reader Tabs */}
+            {openLibTabIds.map((pid) => {
+              const paper = libraryIndex.papers.find((p) => p.id === pid);
+              const active = activeLibTab === pid;
+              const label = paper?.title || 'Paper';
+              return (
+                <div
+                  key={pid}
+                  data-tab-item
+                  onClick={() => setActiveLibTab(pid)}
+                  title={label}
+                  className={`mac-no-drag group h-full max-w-[210px] pl-2.5 pr-1.5 rounded-t-md text-[11.5px] inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer border-x border-t ${
+                    active
+                      ? 'bg-white border-zinc-200/90 text-zinc-950 font-medium -mb-px pb-px'
+                      : 'bg-zinc-200/40 border-transparent text-zinc-600 hover:bg-zinc-200/80 hover:text-zinc-900'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  <span className="truncate">{label}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleClosePaperTab(pid);
+                    }}
+                    className="p-0.5 rounded text-zinc-400 hover:text-zinc-900 hover:bg-zinc-200/80 cursor-pointer shrink-0"
+                    title="Close tab"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : bundle ? (
+          <div className="flex items-center h-full min-w-0">
+            <div className="w-[17rem] shrink-0 h-full pl-[88px] pr-3 flex items-center gap-1.5 border-r border-zinc-200/90 bg-[#f6f6f7] text-[12px] font-semibold text-zinc-500 tracking-tight truncate">
+              <img src="/shoko-icon.png" alt="" className="size-5 shrink-0" />
+              Shoko
+            </div>
+            <nav aria-label="Project sections" className="mac-no-drag flex min-w-0 items-center gap-2 overflow-x-auto h-full px-2 min-[1100px]:gap-4 min-[1100px]:px-4 min-[1280px]:gap-6 min-[1280px]:px-6">
+              {tabs.map((t, idx) => {
+                const active = activeTab === t.id;
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    onClick={() => setActiveTab(t.id)}
+                    title={`⌘${idx + 1}`}
+                    className={`relative h-full shrink-0 text-[13px] transition cursor-pointer flex items-center gap-1.5 whitespace-nowrap border-b-2 ${
+                      active
+                        ? 'border-blue-600 text-zinc-950 font-semibold'
+                        : 'border-transparent text-zinc-500 hover:text-zinc-900 hover:border-zinc-300'
+                    }`}
+                  >
+                    <Icon aria-hidden="true" className={`size-3.5 shrink-0 ${active ? 'text-blue-600' : ''}`} />
+                    <span>{t.label}</span>
+                    {t.count !== undefined && t.count > 0 && (
+                      <span
+                        className={`text-[11px] tabular-nums px-1.5 py-0.2 rounded-full ${
+                          active
+                            ? 'bg-blue-50 text-blue-700 font-medium'
+                            : 'bg-zinc-100 text-zinc-500'
+                        }`}
+                      >
+                        {t.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        ) : (
+          <span className="flex items-center gap-1.5 pl-[88px] text-[13px] font-medium text-zinc-500">
+            <img src="/shoko-icon.png" alt="" className="size-5 shrink-0" />
+            Shoko
+          </span>
+        )}
+
+        <div className="mac-no-drag flex items-center gap-1.5 shrink-0">
+          {toast && (
+            <span className="text-[11px] font-medium px-2.5 py-1 rounded-md bg-zinc-900 text-white mr-1">
+              {toast}
+            </span>
+          )}
+          {workspaceMode === 'project' && bundle && (
+            <>
+              <button
+                onClick={() => {
+                  if (currentProjectLatexDocs.length > 0) {
+                    openLatexDoc(currentProjectLatexDocs[0].id);
+                  } else {
+                    openNewLatexModal(bundle.project.slug, bundle.project.title);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs transition cursor-pointer"
+                title={
+                  currentProjectLatexDocs.length > 0
+                    ? `Open "${currentProjectLatexDocs[0].title}" in LaTeX Studio`
+                    : 'Create a LaTeX manuscript for this project'
+                }
+              >
+                <FileCode2 className="w-3.5 h-3.5" />
+                LaTeX
+                {currentProjectLatexDocs.length > 0 && (
+                  <span className="text-[10.5px] bg-white/20 px-1 rounded">
+                    {currentProjectLatexDocs.length}
+                  </span>
+                )}
+              </button>
+              {bundle.project.links.repoUrl && (
+                <button
+                  onClick={() => handleOpenExternal(bundle.project.links.repoUrl)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-zinc-700 hover:text-zinc-950 bg-zinc-100/80 hover:bg-zinc-200/70 transition cursor-pointer"
+                  title="Open Code Repository"
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  Repo
+                </button>
+              )}
+              <button
+                onClick={() => OpenProjectFolder(bundle.project.slug)}
+                className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+                title="Reveal Markdown/YAML folder in Finder"
+              >
+                <FolderOpen className="w-4 h-4" />
+              </button>
+            </>
+          )}
+        </div>
+      </header>
+
+      {/* Main Split Body */}
+      <div className="flex-1 flex min-h-0">
+        {/* Far-Left Vertical Icon Rail (Projects / Library / Settings) */}
+        <nav
+          aria-label="Workspace Switcher"
+          className="w-12 shrink-0 bg-[#efefef] border-r border-zinc-200/90 flex flex-col items-center py-2.5 z-30"
+        >
+          {/* Top vertical mode icons */}
+          <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
+            <div className="relative group flex items-center justify-center w-full">
+              {workspaceMode === 'project' && (
+                <span className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-blue-600" />
+              )}
+              <button
+                type="button"
+                onClick={() => setWorkspaceMode('project')}
+                aria-label="Projects"
+                className={`w-9 h-9 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                  workspaceMode === 'project'
+                    ? 'bg-white text-blue-600 shadow-xs border border-zinc-200/90'
+                    : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70'
+                }`}
+              >
+                <Folder className="w-[18px] h-[18px]" />
+              </button>
+              <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 whitespace-nowrap px-2 py-1 rounded-md bg-zinc-900 text-white text-[11px] font-medium shadow-md">
+                Projects
+              </span>
+            </div>
+
+            <div className="relative group flex items-center justify-center w-full">
+              {workspaceMode === 'library' && (
+                <span className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-blue-600" />
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (workspaceMode === 'library') {
+                    setActiveLibTab('__library__');
+                  } else {
+                    setWorkspaceMode('library');
+                  }
+                }}
+                aria-label="Library"
+                className={`w-9 h-9 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                  workspaceMode === 'library'
+                    ? 'bg-white text-blue-600 shadow-xs border border-zinc-200/90'
+                    : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70'
+                }`}
+              >
+                <BookMarked className="w-[18px] h-[18px]" />
+              </button>
+              <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 whitespace-nowrap px-2 py-1 rounded-md bg-zinc-900 text-white text-[11px] font-medium shadow-md">
+                Library ({libraryIndex.papers.length})
+              </span>
+            </div>
+
+            <div className="relative group flex items-center justify-center w-full">
+              {workspaceMode === 'latex' && (
+                <span className="absolute -left-1.5 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-blue-600" />
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (workspaceMode === 'latex') {
+                    setSelectedLatexDocId('');
+                  } else {
+                    setWorkspaceMode('latex');
+                  }
+                }}
+                aria-label="LaTeX"
+                className={`w-9 h-9 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                  workspaceMode === 'latex'
+                    ? 'bg-white text-blue-600 shadow-xs border border-zinc-200/90'
+                    : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70'
+                }`}
+              >
+                <FileCode2 className="w-[18px] h-[18px]" />
+              </button>
+              <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 whitespace-nowrap px-2 py-1 rounded-md bg-zinc-900 text-white text-[11px] font-medium shadow-md">
+                LaTeX ({latexDocs.length})
+              </span>
+            </div>
+          </div>
+
+          {/* Bottom Settings Icon with Zotero status indicator */}
+          <div className="mt-auto flex flex-col items-center gap-1.5 w-full px-1.5">
+            <div className="relative group flex items-center justify-center w-full">
+              <button
+                type="button"
+                onClick={() => setShowSettings(true)}
+                aria-label="Settings"
+                className="relative w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 transition cursor-pointer"
+              >
+                <Settings className="w-[18px] h-[18px]" />
+                <span
+                  className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full border border-[#efefef] ${
+                    zoteroStatus?.connected ? 'bg-emerald-500' : 'bg-zinc-400'
+                  }`}
+                />
+              </button>
+              <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-100 absolute left-full ml-2 top-1/2 -translate-y-1/2 z-50 whitespace-nowrap px-2 py-1 rounded-md bg-zinc-900 text-white text-[11px] font-medium shadow-md">
+                Settings · {zoteroStatus?.connected ? `Zotero (${zoteroStatus.itemCount})` : 'Zotero offline'}
+              </span>
+            </div>
+          </div>
+        </nav>
+
+        {/* Secondary Context Sidebar — hidden on PDF tabs & LaTeX mode (LaTeX owns its Overleaf 3-pane layout) */}
+        {!readingPDFTab && workspaceMode !== 'latex' && (
+          <aside className="w-56 shrink-0 bg-[#f6f6f7] border-r border-zinc-200/90 flex flex-col min-h-0 pt-2">
+        {workspaceMode === 'library' ? (
+          /* Library Sidebar Mode — Zotero 7 Tree + Bottom Tag Cloud */
+          <div className="flex-1 flex flex-col min-h-0">
+            {/* Upper scrollable folder tree */}
+            <div className="flex-1 overflow-y-auto px-2 pb-2 space-y-0.5">
+              <button
+                onClick={() => {
+                  setSelectedLibFolder('__all__');
+                  setActiveLibTab('__library__');
+                }}
+                className={`w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[12px] transition cursor-pointer ${
+                  selectedLibFolder === '__all__' && activeLibTab === '__library__'
+                    ? 'bg-blue-600/12 text-blue-700 font-semibold'
+                    : 'text-zinc-800 font-medium hover:bg-zinc-200/50'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <BookMarked
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      selectedLibFolder === '__all__' && activeLibTab === '__library__'
+                        ? 'text-blue-600'
+                        : 'text-zinc-600'
+                    }`}
+                  />
+                  <span className="truncate">My Library</span>
+                </span>
+                <span className="text-[10.5px] font-mono text-zinc-500 tabular-nums">
+                  {libraryIndex.papers.length}
+                </span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setSelectedLibFolder('__pdf__');
+                  setActiveLibTab('__library__');
+                }}
+                className={`w-full flex items-center justify-between px-2 py-1.5 rounded-md text-[12px] transition cursor-pointer ${
+                  selectedLibFolder === '__pdf__' && activeLibTab === '__library__'
+                    ? 'bg-blue-600/12 text-blue-700 font-medium'
+                    : 'text-zinc-700 hover:bg-zinc-200/50'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <FileText
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      selectedLibFolder === '__pdf__' && activeLibTab === '__library__'
+                        ? 'text-blue-600'
+                        : 'text-zinc-500'
+                    }`}
+                  />
+                  <span className="truncate">With Local PDF</span>
+                </span>
+                <span className="text-[10.5px] font-mono text-zinc-500 tabular-nums">
+                  {libraryIndex.papers.filter((p) => !!p.pdfFile).length}
+                </span>
+              </button>
+
+              <div className="pt-2 mt-1.5 border-t border-zinc-200/80 space-y-0.5">
+                <div className="flex items-center justify-between px-1.5 pb-1">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Collections
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      disabled={syncingZoteroAll}
+                      onClick={handleSyncAllZotero}
+                      className="p-0.5 rounded text-zinc-500 hover:text-blue-600 hover:bg-zinc-200/70 transition cursor-pointer disabled:opacity-50"
+                      title="Sync all Zotero collections, papers & PDFs"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingZoteroAll ? 'animate-spin text-blue-600' : ''}`} />
+                    </button>
+                    <button
+                      onClick={() => {
+                        setCreatingSubFolderParentId('');
+                        setNewLibFolderName('');
+                      }}
+                      className="p-0.5 rounded text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 transition cursor-pointer"
+                      title="New Collection Folder"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {creatingSubFolderParentId === '' && (
+                  <form onSubmit={handleCreateLibFolder} className="px-1 pb-1">
+                    <div className="flex items-center gap-1 bg-white border border-blue-500 rounded-md px-2 py-1 shadow-2xs">
+                      <Folder className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      <input
+                        value={newLibFolderName}
+                        onChange={(e) => setNewLibFolderName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setCreatingSubFolderParentId(null);
+                            setNewLibFolderName('');
+                          }
+                        }}
+                        placeholder="Collection name..."
+                        className="flex-1 min-w-0 text-xs bg-transparent focus:outline-none text-zinc-900"
+                        autoFocus
+                      />
+                      <button type="submit" className="p-0.5 text-blue-600 hover:text-blue-800 cursor-pointer">
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {libraryIndex.folders.length === 0 && creatingSubFolderParentId === null ? (
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      disabled={syncingZoteroAll}
+                      onClick={handleSyncAllZotero}
+                      className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11.5px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingZoteroAll ? 'animate-spin' : ''}`} />
+                      {syncingZoteroAll ? 'Syncing Zotero...' : 'Sync All from Zotero'}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setCreatingSubFolderParentId('');
+                        setNewLibFolderName('');
+                      }}
+                      className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11.5px] text-zinc-400 hover:text-zinc-700 hover:bg-zinc-200/50 border border-dashed border-zinc-300/80 transition cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      New Collection
+                    </button>
+                  </div>
+                ) : (
+                  renderLibraryFolderTree('', 0)
+                )}
+              </div>
+            </div>
+
+            {/* Bottom Tag Cloud + Filter Tags (Zotero 7 style) */}
+            <div className="border-t border-zinc-200/90 bg-[#f2f2f3] flex flex-col shrink-0">
+              <div className="max-h-32 overflow-y-auto px-2 py-2 flex flex-wrap gap-1 content-start">
+                {allLibraryTags.length === 0 ? (
+                  <span className="text-[11px] text-zinc-400 px-1 py-0.5">
+                    {tagFilterQuery ? 'No matching tags' : 'No tags yet'}
+                  </span>
+                ) : (
+                  allLibraryTags.map(([tag, count]) => {
+                    const active = selectedLibTag === tag;
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => {
+                          setSelectedLibTag(active ? '' : tag);
+                          setActiveLibTab('__library__');
+                        }}
+                        title={`${tag} (${count})`}
+                        className={`px-1.5 py-0.5 rounded text-[11px] leading-tight transition cursor-pointer truncate max-w-full ${
+                          active
+                            ? 'bg-blue-600 text-white font-medium'
+                            : 'bg-zinc-200/80 text-zinc-700 hover:bg-zinc-300/80'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+              <div className="px-2 pb-2 pt-0.5">
+                <div className="relative flex items-center">
+                  <Search className="w-3 h-3 text-zinc-400 absolute left-2 pointer-events-none" />
+                  <input
+                    value={tagFilterQuery}
+                    onChange={(e) => setTagFilterQuery(e.target.value)}
+                    placeholder="Filter Tags"
+                    className="w-full h-6.5 pl-6 pr-6 text-[11px] bg-white border border-zinc-300/90 rounded focus:outline-none focus:border-blue-500 text-zinc-800 placeholder:text-zinc-400"
+                  />
+                  {(tagFilterQuery || selectedLibTag) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTagFilterQuery('');
+                        setSelectedLibTag('');
+                      }}
+                      className="absolute right-1.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                      title="Clear tag filter"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* Projects Sidebar Mode */
+          <>
         <div className="px-3.5 pb-2 flex items-center justify-between">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             Projects
@@ -734,182 +1662,135 @@ export default function App() {
             )
           )}
         </div>
+          </>
+        )}
+          </aside>
+        )}
 
-        {/* Bottom Zotero & Settings bar */}
-        <div className="px-2.5 py-2 border-t border-zinc-200/80">
-          <button
-            onClick={() => setShowSettings(true)}
-            className="w-full flex items-center justify-between px-2 py-1.5 rounded-md text-xs text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/60 transition cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-2">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  zoteroStatus?.connected ? 'bg-emerald-500' : 'bg-zinc-400'
-                }`}
+        {/* Main Document Canvas */}
+        <main className="flex-1 flex flex-col min-w-0 bg-white">
+        {/* Workspace Body */}
+        {workspaceMode === 'latex' ? (
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {activeLatexDoc ? (
+              <LatexWorkspace
+                doc={activeLatexDoc}
+                libraryPapers={libraryIndex.papers}
+                engineName={latexEngine}
+                historyTrigger={historyTrigger}
+                onNotify={notify}
               />
-              {zoteroStatus?.connected ? `Zotero · ${zoteroStatus.itemCount}` : 'Zotero not linked'}
-            </span>
-            <Settings className="w-3.5 h-3.5 text-zinc-400" />
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Document Canvas */}
-      <main className="flex-1 flex flex-col min-w-0 bg-white">
-        {/* Unified Compact Header: Real Tabs (left) + Key Tool Actions (right) */}
-        <header className="h-12 mac-drag px-6 border-b border-zinc-200 flex items-center justify-between gap-4 shrink-0 bg-white">
-          {bundle ? (
-            <nav className="mac-no-drag flex items-center gap-6 h-full">
-              {tabs.map((t, idx) => {
-                const active = activeTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => setActiveTab(t.id)}
-                    title={`⌘${idx + 1}`}
-                    className={`relative h-full text-[13px] transition cursor-pointer flex items-center gap-1.5 border-b-2 ${
-                      active
-                        ? 'border-blue-600 text-zinc-950 font-semibold'
-                        : 'border-transparent text-zinc-500 hover:text-zinc-900 hover:border-zinc-300'
-                    }`}
-                  >
-                    <span>{t.label}</span>
-                    {t.count !== undefined && t.count > 0 && (
-                      <span
-                        className={`text-[11px] tabular-nums px-1.5 py-0.2 rounded-full ${
-                          active
-                            ? 'bg-blue-50 text-blue-700 font-medium'
-                            : 'bg-zinc-100 text-zinc-500'
-                        }`}
-                      >
-                        {t.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-          ) : (
-            <span className="text-[13px] font-medium text-zinc-500">Shoko</span>
-          )}
-
-          <div className="mac-no-drag flex items-center gap-1.5 shrink-0">
-            {toast && (
-              <span className="text-[11px] font-medium px-2.5 py-1 rounded-md bg-zinc-900 text-white mr-1">
-                {toast}
-              </span>
-            )}
-            {bundle && (
-              <>
-                {bundle.project.links.overleafUrl && (
-                  <button
-                    onClick={() => handleOpenExternal(bundle.project.links.overleafUrl)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 shadow-xs transition cursor-pointer"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    Overleaf
-                    <ExternalLink className="w-3 h-3 opacity-80" />
-                  </button>
-                )}
-                {bundle.project.links.repoUrl && (
-                  <button
-                    onClick={() => handleOpenExternal(bundle.project.links.repoUrl)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium text-zinc-700 hover:text-zinc-950 bg-zinc-100/80 hover:bg-zinc-200/70 transition cursor-pointer"
-                    title="Open Code Repository"
-                  >
-                    <GitBranch className="w-3.5 h-3.5" />
-                    Repo
-                  </button>
-                )}
-                <button
-                  onClick={() => OpenProjectFolder(bundle.project.slug)}
-                  className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
-                  title="Reveal Markdown/YAML folder in Finder"
-                >
-                  <FolderOpen className="w-4 h-4" />
-                </button>
-              </>
+            ) : (
+              <LatexDashboard
+                docs={latexDocs}
+                projects={projects}
+                onOpenDoc={(id) => setSelectedLatexDocId(id)}
+                onNewDoc={(presetSlug) => openNewLatexModal(presetSlug)}
+                onReloadDocs={() => refreshLatex()}
+                onNotify={notify}
+              />
             )}
           </div>
-        </header>
-
-        {/* Workspace Body */}
-        <div className="flex-1 overflow-y-auto px-8 py-6 select-text">
-          {!bundle ? (
-            <div className="h-full flex flex-col items-center justify-center text-center space-y-3">
-              <div className="text-sm text-zinc-500">No research project selected.</div>
-              <button
-                onClick={() => openNewProject()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-zinc-900 text-white rounded-md hover:bg-zinc-800 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                New Project
-              </button>
-            </div>
-          ) : (
-            <div className="max-w-6xl mx-auto">
-              {activeTab === 'overview' && (
-                <OverviewTab
-                  bundle={bundle}
-                  categories={categories}
-                  onSaveProject={handleSaveProject}
-                  onSaveRQs={handleSaveRQs}
-                  onOpenExternal={handleOpenExternal}
-                  onJumpToRQ={handleJumpToRQ}
-                />
-              )}
-              {activeTab === 'literature' && (
-                <LiteratureTab
-                  bundle={bundle}
-                  zoteroStatus={zoteroStatus}
-                  rqFilter={rqFilter}
-                  onClearRQFilter={() => setRqFilter('')}
-                  onSaveLiterature={handleSaveLiterature}
-                  onReloadBundle={() => loadBundle(bundle.project.slug)}
-                  onOpenExternal={handleOpenExternal}
-                  onOpenSettings={() => setShowSettings(true)}
-                />
-              )}
-              {activeTab === 'datasets' && (
-                <DatasetsTab
-                  bundle={bundle}
-                  onSaveProject={handleSaveProject}
-                  onOpenExternal={handleOpenExternal}
-                  onJumpToDataset={handleJumpToDataset}
-                />
-              )}
-              {activeTab === 'experiments' && (
-                <ExperimentsTab
-                  bundle={bundle}
-                  rqFilter={rqFilter}
-                  datasetFilter={datasetFilter}
-                  onDatasetFilterChange={setDatasetFilter}
-                  onClearRQFilter={() => setRqFilter('')}
-                  onSaveExperiment={handleSaveExperiment}
-                  onDeleteExperiment={handleDeleteExperiment}
-                />
-              )}
-              {activeTab === 'matrix' && (
-                <MatrixTab
-                  bundle={bundle}
-                  matrix={matrix}
-                  onSaveProject={handleSaveProject}
-                  onSaveBaselines={handleSaveBaselines}
-                />
-              )}
-              {activeTab === 'drafts' && (
-                <DraftsTab
-                  bundle={bundle}
-                  rqFilter={rqFilter}
-                  onClearRQFilter={() => setRqFilter('')}
-                  onSaveDrafts={handleSaveDrafts}
-                  onOpenExternal={handleOpenExternal}
-                />
-              )}
-            </div>
-          )}
-        </div>
-      </main>
+        ) : workspaceMode === 'library' ? (
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <LibraryView
+              index={libraryIndex}
+              selectedFolder={selectedLibFolder}
+              selectedTag={selectedLibTag}
+              activeTabId={activeLibTab}
+              openTabIds={openLibTabIds}
+              zoteroStatus={zoteroStatus}
+              onOpenPaperTab={handleOpenPaperTab}
+              onClosePaperTab={handleClosePaperTab}
+              onNotify={notify}
+              onReloadLibrary={refreshLibrary}
+            />
+          </div>
+        ) : (
+          <div className="flex-1 overflow-y-auto px-8 py-6 select-text">
+            {!bundle ? (
+              <div className="h-full flex flex-col items-center justify-center text-center space-y-3">
+                <div className="text-sm text-zinc-500">No research project selected.</div>
+                <button
+                  onClick={() => openNewProject()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-zinc-900 text-white rounded-md hover:bg-zinc-800 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  New Project
+                </button>
+              </div>
+            ) : (
+              <div className="max-w-6xl mx-auto">
+                {activeTab === 'overview' && (
+                  <OverviewTab
+                    bundle={bundle}
+                    categories={categories}
+                    onSaveProject={handleSaveProject}
+                    onSaveRQs={handleSaveRQs}
+                    onOpenExternal={handleOpenExternal}
+                    onJumpToRQ={handleJumpToRQ}
+                  />
+                )}
+                {activeTab === 'literature' && (
+                  <LiteratureTab
+                    bundle={bundle}
+                    zoteroStatus={zoteroStatus}
+                    rqFilter={rqFilter}
+                    onClearRQFilter={() => setRqFilter('')}
+                    onSaveLiterature={handleSaveLiterature}
+                    onReloadBundle={async () => {
+                      await loadBundle(bundle.project.slug);
+                      await refreshLibrary();
+                    }}
+                    onOpenExternal={handleOpenExternal}
+                    onOpenSettings={() => setShowSettings(true)}
+                  />
+                )}
+                {activeTab === 'datasets' && (
+                  <DatasetsTab
+                    bundle={bundle}
+                    onSaveProject={handleSaveProject}
+                    onOpenExternal={handleOpenExternal}
+                    onJumpToDataset={handleJumpToDataset}
+                  />
+                )}
+                {activeTab === 'experiments' && (
+                  <ExperimentsTab
+                    bundle={bundle}
+                    rqFilter={rqFilter}
+                    datasetFilter={datasetFilter}
+                    onDatasetFilterChange={setDatasetFilter}
+                    onClearRQFilter={() => setRqFilter('')}
+                    onSaveExperiment={handleSaveExperiment}
+                    onDeleteExperiment={handleDeleteExperiment}
+                  />
+                )}
+                {activeTab === 'matrix' && (
+                  <MatrixTab
+                    bundle={bundle}
+                    matrix={matrix}
+                    onSaveProject={handleSaveProject}
+                    onSaveBaselines={handleSaveBaselines}
+                  />
+                )}
+                {activeTab === 'drafts' && (
+                  <DraftsTab
+                    bundle={bundle}
+                    rqFilter={rqFilter}
+                    latexDocs={currentProjectLatexDocs}
+                    onOpenLatexDoc={openLatexDoc}
+                    onNewLatexDoc={() => openNewLatexModal(bundle.project.slug, bundle.project.title)}
+                    onClearRQFilter={() => setRqFilter('')}
+                    onSaveDrafts={handleSaveDrafts}
+                    onOpenExternal={handleOpenExternal}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        </main>
+      </div>
 
       {/* New Project Modal */}
       {showNewProject && (
@@ -977,15 +1858,6 @@ export default function App() {
                   className="w-full px-2.5 py-1.5 text-sm border border-zinc-300 rounded-md focus:outline-none focus:border-zinc-900"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-zinc-700 mb-1">Overleaf URL</label>
-                <input
-                  value={newProjForm.overleafUrl}
-                  onChange={(e) => setNewProjForm({ ...newProjForm, overleafUrl: e.target.value })}
-                  placeholder="https://www.overleaf.com/project/..."
-                  className="w-full px-2.5 py-1.5 text-sm border border-zinc-300 rounded-md focus:outline-none focus:border-zinc-900"
-                />
-              </div>
             </div>
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-100">
               <button
@@ -1015,11 +1887,100 @@ export default function App() {
         </div>
       )}
 
+      {/* New LaTeX Document Modal */}
+      {showNewLatex && (
+        <div
+          onMouseDown={backdropMouseDown(() => setShowNewLatex(false))}
+          className="fixed inset-0 bg-black/25 flex items-center justify-center z-50 p-4"
+        >
+          <form
+            onSubmit={handleCreateLatexDoc}
+            className="bg-white rounded-lg shadow-xl border border-zinc-200 w-full max-w-md p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-900">New LaTeX Paper</h3>
+              <button
+                type="button"
+                onClick={() => setShowNewLatex(false)}
+                className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 mb-1">Paper Title</label>
+                <input
+                  value={newLatexTitle}
+                  onChange={(e) => setNewLatexTitle(e.target.value)}
+                  placeholder="e.g. Temporal Knowledge Graph Reasoning"
+                  className="w-full h-9 px-2.5 text-sm border border-zinc-300 rounded-md focus:outline-none focus:border-blue-600"
+                  required
+                  autoFocus
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 mb-1">Research Project</label>
+                <select
+                  value={newLatexProjectSlug}
+                  onChange={(e) => setNewLatexProjectSlug(e.target.value)}
+                  className="w-full h-9 px-2.5 text-sm border border-zinc-300 rounded-md bg-white focus:outline-none focus:border-emerald-600"
+                >
+                  <option value="">Unassigned</option>
+                  {projects.map((p) => (
+                    <option key={p.slug} value={p.slug}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 mb-1">Template</label>
+                <select
+                  value={newLatexTemplate}
+                  onChange={(e) => setNewLatexTemplate(e.target.value)}
+                  className="w-full h-9 px-2.5 text-sm border border-zinc-300 rounded-md bg-white focus:outline-none focus:border-emerald-600"
+                >
+                  <option value="conference">Conference Paper (Two-Column, ACL/IEEE style)</option>
+                  <option value="article">Journal Article / Preprint (Single-Column)</option>
+                  <option value="blank">Blank Document</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-700 mb-1">Tags (optional, comma-separated)</label>
+                <input
+                  value={newLatexTagsStr}
+                  onChange={(e) => setNewLatexTagsStr(e.target.value)}
+                  placeholder="Conference, PhD, ACL"
+                  className="w-full h-9 px-2.5 text-sm border border-zinc-300 rounded-md focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-zinc-100">
+              <button
+                type="button"
+                onClick={() => setShowNewLatex(false)}
+                className="px-3 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 rounded-md cursor-pointer"
+              >
+                Create
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {showSettings && (
         <SettingsModal
           config={config}
           zoteroStatus={zoteroStatus}
           onSaveConfig={handleSaveConfig}
+          onReloadLibrary={refreshLibrary}
           onClose={() => setShowSettings(false)}
         />
       )}
