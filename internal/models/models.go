@@ -1,0 +1,258 @@
+package models
+
+type Category struct {
+	ID   string `json:"id" yaml:"id"`
+	Name string `json:"name" yaml:"name"`
+}
+
+type AppConfig struct {
+	DataDir      string     `json:"dataDir" yaml:"data_dir"`
+	ZoteroAPIURL string     `json:"zoteroApiUrl" yaml:"zotero_api_url"`
+	ZoteroDBPath string     `json:"zoteroDbPath" yaml:"zotero_db_path"`
+	Categories   []Category `json:"categories,omitempty" yaml:"categories,omitempty"`
+}
+
+type ProjectLinks struct {
+	OverleafURL      string `json:"overleafUrl" yaml:"overleaf_url,omitempty"`
+	ZoteroCollection string `json:"zoteroCollection" yaml:"zotero_collection,omitempty"`
+	RepoURL          string `json:"repoUrl" yaml:"repo_url,omitempty"`
+	DataURL          string `json:"dataUrl" yaml:"data_url,omitempty"`
+}
+
+type Dataset struct {
+	ID          string `json:"id" yaml:"id"`
+	Name        string `json:"name" yaml:"name"`
+	Domain      string `json:"domain" yaml:"domain,omitempty"`
+	SplitInfo   string `json:"splitInfo" yaml:"split_info,omitempty"`
+	URL         string `json:"url" yaml:"url,omitempty"`
+	LocalPath   string `json:"localPath" yaml:"local_path,omitempty"`
+	CiteKey     string `json:"citeKey" yaml:"cite_key,omitempty"`
+	Description string `json:"description" yaml:"description,omitempty"`
+}
+
+type MetricDef struct {
+	ID             string `json:"id" yaml:"id"`
+	Name           string `json:"name" yaml:"name"`
+	HigherIsBetter bool   `json:"higherIsBetter" yaml:"higher_is_better"`
+	Unit           string `json:"unit" yaml:"unit,omitempty"`
+}
+
+type QuickNote struct {
+	ID        string `json:"id" yaml:"id"`
+	Content   string `json:"content" yaml:"content"`
+	RQID      string `json:"rqId,omitempty" yaml:"rq_id,omitempty"`
+	Color     string `json:"color,omitempty" yaml:"color,omitempty"` // yellow | sky | sage | rose
+	Pinned    bool   `json:"pinned,omitempty" yaml:"pinned,omitempty"`
+	CreatedAt string `json:"createdAt" yaml:"created_at"`
+}
+
+type DeadlineItem struct {
+	ID    string `json:"id" yaml:"id"`
+	Date  string `json:"date" yaml:"date"`   // YYYY-MM-DD
+	Title string `json:"title" yaml:"title"`
+	Color string `json:"color" yaml:"color"` // red | amber | blue | emerald
+	Note  string `json:"note,omitempty" yaml:"note,omitempty"`
+}
+
+type Project struct {
+	Slug       string         `json:"slug" yaml:"slug"`
+	CategoryID string         `json:"categoryId,omitempty" yaml:"category_id,omitempty"`
+	Title      string         `json:"title" yaml:"title"`
+	Objective  string         `json:"objective" yaml:"objective"`
+	Venue      string         `json:"venue" yaml:"venue,omitempty"`
+	Deadline   string         `json:"deadline" yaml:"deadline,omitempty"`
+	Status     string         `json:"status" yaml:"status"` // active, drafting, submitted, archived
+	Links      ProjectLinks   `json:"links" yaml:"links"`
+	Datasets   []Dataset      `json:"datasets" yaml:"datasets"`
+	Metrics    []MetricDef    `json:"metrics" yaml:"metrics"`
+	QuickNotes []QuickNote    `json:"quickNotes,omitempty" yaml:"quick_notes,omitempty"`
+	Deadlines  []DeadlineItem `json:"deadlines,omitempty" yaml:"deadlines,omitempty"`
+	CreatedAt  string         `json:"createdAt" yaml:"created_at"`
+	UpdatedAt  string         `json:"updatedAt" yaml:"updated_at"`
+}
+
+type ResearchQuestion struct {
+	ID          string `json:"id" yaml:"id"`
+	Title       string `json:"title" yaml:"title"`
+	Description string `json:"description" yaml:"description,omitempty"`
+	Status      string `json:"status" yaml:"status"` // open, investigating, answered
+	Conclusion  string `json:"conclusion" yaml:"conclusion,omitempty"`
+}
+
+type PaperNote struct {
+	ID         string   `json:"id" yaml:"id"`
+	Kind       string   `json:"kind" yaml:"kind"` // idea | evidence | gap | thought | highlight
+	Content    string   `json:"content" yaml:"content"`
+	Comment    string   `json:"comment" yaml:"comment,omitempty"`
+	Page       string   `json:"page" yaml:"page,omitempty"`
+	RQIDs      []string `json:"rqIds" yaml:"rq_ids,omitempty"`
+	ZoteroKey  string   `json:"zoteroKey" yaml:"zotero_key,omitempty"`
+	PDFPageURI string   `json:"pdfPageUri" yaml:"pdf_page_uri,omitempty"`
+	CreatedAt  string   `json:"createdAt" yaml:"created_at,omitempty"`
+}
+
+type LiteratureItem struct {
+	ID            string      `json:"id" yaml:"id"`
+	ZoteroKey     string      `json:"zoteroKey" yaml:"zotero_key,omitempty"`
+	PDFAttachKey  string      `json:"pdfAttachKey" yaml:"pdf_attach_key,omitempty"`
+	PDFURI        string      `json:"pdfUri" yaml:"pdf_uri,omitempty"`
+	CiteKey       string      `json:"citeKey" yaml:"cite_key"`
+	Title         string      `json:"title" yaml:"title"`
+	Authors       string      `json:"authors" yaml:"authors"`
+	Year          string      `json:"year" yaml:"year"`
+	Venue         string      `json:"venue" yaml:"venue,omitempty"`
+	DOI           string      `json:"doi" yaml:"doi,omitempty"`
+	URL           string      `json:"url" yaml:"url,omitempty"`
+	ZoteroURI     string      `json:"zoteroUri" yaml:"zotero_uri,omitempty"`
+	Role          string      `json:"role" yaml:"role"` // motivation, gap, baseline, method, dataset
+	RQIDs         []string    `json:"rqIds" yaml:"rq_ids,omitempty"`
+	Summary       string      `json:"summary" yaml:"summary,omitempty"`
+	Limitations   string      `json:"limitations" yaml:"limitations,omitempty"`
+	EvidenceQuote string      `json:"evidenceQuote" yaml:"evidence_quote,omitempty"`
+	Notes         []PaperNote `json:"notes" yaml:"notes,omitempty"`
+	Tags          []string    `json:"tags" yaml:"tags,omitempty"`
+	AddedAt       string      `json:"addedAt" yaml:"added_at"`
+}
+
+type BaselineResult struct {
+	DatasetID    string  `json:"datasetId" yaml:"dataset_id"`
+	MetricID     string  `json:"metricId" yaml:"metric_id"`
+	Value        float64 `json:"value" yaml:"value"`
+	Source       string  `json:"source" yaml:"source"` // reported, reproduced, experiment
+	ExperimentID string  `json:"experimentId" yaml:"experiment_id,omitempty"`
+}
+
+type Baseline struct {
+	ID      string           `json:"id" yaml:"id"`
+	Name    string           `json:"name" yaml:"name"`
+	PaperID string           `json:"paperId" yaml:"paper_id,omitempty"`
+	CiteKey string           `json:"citeKey" yaml:"cite_key,omitempty"`
+	Year    string           `json:"year" yaml:"year,omitempty"`
+	IsOurs  bool             `json:"isOurs" yaml:"is_ours,omitempty"`
+	Notes   string           `json:"notes" yaml:"notes,omitempty"`
+	Results []BaselineResult `json:"results" yaml:"results,omitempty"`
+}
+
+type Experiment struct {
+	ID          string             `json:"id" yaml:"id"`
+	Name        string             `json:"name" yaml:"name"`
+	Status      string             `json:"status" yaml:"status"` // planned, running, done, abandoned
+	RQIDs       []string           `json:"rqIds" yaml:"rq_ids,omitempty"`
+	DatasetID   string             `json:"datasetId" yaml:"dataset_id,omitempty"`
+	MethodName  string             `json:"methodName" yaml:"method_name,omitempty"`
+	IsOurs      bool               `json:"isOurs" yaml:"is_ours"`
+	Starred     bool               `json:"starred" yaml:"starred"`
+	Hyperparams map[string]string  `json:"hyperparams" yaml:"hyperparams,omitempty"`
+	Metrics     map[string]float64 `json:"metrics" yaml:"metrics,omitempty"`
+	Takeaway    string             `json:"takeaway" yaml:"takeaway,omitempty"`
+	Notes       string             `json:"notes" yaml:"-"`
+	CreatedAt   string             `json:"createdAt" yaml:"created_at"`
+	UpdatedAt   string             `json:"updatedAt" yaml:"updated_at"`
+}
+
+type DraftSection struct {
+	ID     string   `json:"id" yaml:"id"`
+	Name   string   `json:"name" yaml:"name"`
+	Status string   `json:"status" yaml:"status"` // todo, writing, done
+	RQIDs  []string `json:"rqIds" yaml:"rq_ids,omitempty"`
+	Notes  string   `json:"notes" yaml:"notes,omitempty"`
+}
+
+type DraftRevision struct {
+	ID    string `json:"id" yaml:"id"`
+	Label string `json:"label" yaml:"label"`
+	Date  string `json:"date" yaml:"date"`
+	Note  string `json:"note" yaml:"note"`
+}
+
+type Draft struct {
+	ID          string          `json:"id" yaml:"id"`
+	Title       string          `json:"title" yaml:"title"`
+	Kind        string          `json:"kind" yaml:"kind"` // main, appendix, rebuttal, slides
+	OverleafURL string          `json:"overleafUrl" yaml:"overleaf_url,omitempty"`
+	Status      string          `json:"status" yaml:"status"` // outlining, drafting, review, submitted, rebuttal
+	Sections    []DraftSection  `json:"sections" yaml:"sections,omitempty"`
+	Revisions   []DraftRevision `json:"revisions" yaml:"revisions,omitempty"`
+	UpdatedAt   string          `json:"updatedAt" yaml:"updated_at"`
+}
+
+type ProjectBundle struct {
+	Project     Project            `json:"project"`
+	RQs         []ResearchQuestion `json:"rqs"`
+	Literature  []LiteratureItem   `json:"literature"`
+	Baselines   []Baseline         `json:"baselines"`
+	Experiments []Experiment       `json:"experiments"`
+	Drafts      []Draft            `json:"drafts"`
+}
+
+// Comparison Matrix types (computed)
+
+type MatrixCell struct {
+	HasValue     bool    `json:"hasValue"`
+	Value        float64 `json:"value"`
+	Source       string  `json:"source,omitempty"`       // reported, reproduced, experiment
+	ExperimentID string  `json:"experimentId,omitempty"` // if pulled from experiment
+	IsBest       bool    `json:"isBest"`
+	IsSecondBest bool    `json:"isSecondBest"`
+}
+
+type MatrixRow struct {
+	ID      string                `json:"id"`
+	Name    string                `json:"name"`
+	CiteKey string                `json:"citeKey,omitempty"`
+	Year    string                `json:"year,omitempty"`
+	IsOurs  bool                  `json:"isOurs"`
+	Cells   map[string]MatrixCell `json:"cells"` // key: "<datasetId>::<metricId>"
+}
+
+type ComparisonMatrix struct {
+	Datasets []Dataset   `json:"datasets"`
+	Metrics  []MetricDef `json:"metrics"`
+	Rows     []MatrixRow `json:"rows"`
+}
+
+// Zotero read-only types
+
+type ZoteroCollection struct {
+	ID        int    `json:"id"`
+	Key       string `json:"key"`
+	Name      string `json:"name"`
+	ParentID  *int   `json:"parentId,omitempty"`
+	ParentKey string `json:"parentKey,omitempty"`
+	Depth     int    `json:"depth"`
+	FullPath  string `json:"fullPath,omitempty"`
+}
+
+type ZoteroEntry struct {
+	ItemID        int      `json:"itemId"`
+	Key           string   `json:"key"`
+	PDFAttachKey  string   `json:"pdfAttachKey,omitempty"`
+	PDFURI        string   `json:"pdfUri,omitempty"`
+	ItemType      string   `json:"itemType"`
+	Title         string   `json:"title"`
+	Authors       string   `json:"authors"`
+	Year          string   `json:"year"`
+	Venue         string   `json:"venue"`
+	DOI           string   `json:"doi"`
+	URL           string   `json:"url"`
+	CiteKey       string   `json:"citeKey"`
+	ZoteroURI     string   `json:"zoteroUri"`
+	Tags          []string `json:"tags"`
+	CollectionIDs []int    `json:"collectionIds"`
+}
+
+type ZoteroPaperDetails struct {
+	PDFAttachKey string      `json:"pdfAttachKey,omitempty"`
+	PDFURI       string      `json:"pdfUri,omitempty"`
+	Annotations  []PaperNote `json:"annotations"`
+}
+
+type ZoteroStatus struct {
+	Connected       bool   `json:"connected"`
+	Mode            string `json:"mode,omitempty"` // api | sqlite
+	APIURL          string `json:"apiUrl,omitempty"`
+	DBPath          string `json:"dbPath"`
+	ItemCount       int    `json:"itemCount"`
+	CollectionCount int    `json:"collectionCount"`
+	Error           string `json:"error,omitempty"`
+}
