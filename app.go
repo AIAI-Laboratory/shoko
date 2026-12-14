@@ -16,6 +16,7 @@ import (
 	"Shoko/internal/library"
 	"Shoko/internal/models"
 	"Shoko/internal/storage"
+	shokosync "Shoko/internal/sync"
 	"Shoko/internal/updater"
 	"Shoko/internal/zotero"
 
@@ -930,6 +931,36 @@ func (a *App) VerifyWebDAV(rawURL, username, password string) (string, error) {
 		Username: username,
 		Password: password,
 	})
+}
+
+// VerifyWorkspaceSync tests the Shoko Workspace WebDAV sync endpoint and credentials.
+func (a *App) VerifyWorkspaceSync(rawURL, username, password string) (string, error) {
+	return shokosync.VerifyWorkspaceWebDAV(shokosync.Config{
+		URL:      rawURL,
+		Username: username,
+		Password: password,
+	})
+}
+
+// SyncWorkspaceNow performs a two-way WebDAV sync of projects, library metadata, annotations, and optional PDFs.
+func (a *App) SyncWorkspaceNow() (models.WorkspaceSyncReport, error) {
+	a.ensureStore()
+	cfg := a.store.GetConfig()
+	report, err := shokosync.SyncWorkspace(cfg.DataDir, shokosync.Config{
+		URL:         cfg.SyncWebDAVURL,
+		Username:    cfg.SyncWebDAVUsername,
+		Password:    cfg.SyncWebDAVPassword,
+		IncludePDFs: cfg.SyncIncludePDFs,
+	})
+	if err != nil {
+		return report, err
+	}
+	cfg.LastSyncAt = report.SyncedAt
+	_ = a.store.SaveConfig(cfg)
+	if a.lib != nil {
+		_ = a.lib.SetDataDir(cfg.DataDir)
+	}
+	return report, nil
 }
 
 // SyncPaperPDFFromZotero fetches a single Library paper's PDF from Zotero (Local / API / WebDAV).

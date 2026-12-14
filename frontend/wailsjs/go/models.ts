@@ -14,6 +14,30 @@ export namespace models {
 	        this.name = source["name"];
 	    }
 	}
+	export class WorkspaceSyncReport {
+	    uploaded: number;
+	    downloaded: number;
+	    merged: number;
+	    deleted: number;
+	    skipped: number;
+	    syncedAt: string;
+	    warnings?: string[];
+
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceSyncReport(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.uploaded = source["uploaded"];
+	        this.downloaded = source["downloaded"];
+	        this.merged = source["merged"];
+	        this.deleted = source["deleted"];
+	        this.skipped = source["skipped"];
+	        this.syncedAt = source["syncedAt"];
+	        this.warnings = source["warnings"];
+	    }
+	}
 	export class AppConfig {
 	    dataDir: string;
 	    zoteroApiUrl: string;
@@ -21,6 +45,11 @@ export namespace models {
 	    webdavUrl?: string;
 	    webdavUsername?: string;
 	    webdavPassword?: string;
+	    syncWebdavUrl?: string;
+	    syncWebdavUsername?: string;
+	    syncWebdavPassword?: string;
+	    syncIncludePdfs?: boolean;
+	    lastSyncAt?: string;
 	    categories?: Category[];
 	
 	    static createFrom(source: any = {}) {
@@ -35,6 +64,11 @@ export namespace models {
 	        this.webdavUrl = source["webdavUrl"];
 	        this.webdavUsername = source["webdavUsername"];
 	        this.webdavPassword = source["webdavPassword"];
+	        this.syncWebdavUrl = source["syncWebdavUrl"];
+	        this.syncWebdavUsername = source["syncWebdavUsername"];
+	        this.syncWebdavPassword = source["syncWebdavPassword"];
+	        this.syncIncludePdfs = source["syncIncludePdfs"];
+	        this.lastSyncAt = source["lastSyncAt"];
 	        this.categories = this.convertValues(source["categories"], Category);
 	    }
 	

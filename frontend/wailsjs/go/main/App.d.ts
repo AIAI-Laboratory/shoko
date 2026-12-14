@@ -143,3 +143,7 @@ export function UploadPDFToNewPaper(arg1:string,arg2:string,arg3:string):Promise
 export function VerifyWebDAV(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function WriteLatexFile(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function VerifyWorkspaceSync(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function SyncWorkspaceNow():Promise<models.WorkspaceSyncReport>;

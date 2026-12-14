@@ -10,7 +10,22 @@ export interface AppConfig {
   webdavUrl?: string;
   webdavUsername?: string;
   webdavPassword?: string;
+  syncWebdavUrl?: string;
+  syncWebdavUsername?: string;
+  syncWebdavPassword?: string;
+  syncIncludePdfs?: boolean;
+  lastSyncAt?: string;
   categories?: Category[];
+}
+
+export interface WorkspaceSyncReport {
+  uploaded: number;
+  downloaded: number;
+  merged: number;
+  deleted: number;
+  skipped: number;
+  syncedAt: string;
+  warnings?: string[];
 }
 
 export interface ProjectLinks {

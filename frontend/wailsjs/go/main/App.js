@@ -278,6 +278,14 @@ export function VerifyWebDAV(arg1, arg2, arg3) {
   return window['go']['main']['App']['VerifyWebDAV'](arg1, arg2, arg3);
 }
 
+export function VerifyWorkspaceSync(arg1, arg2, arg3) {
+  return window['go']['main']['App']['VerifyWorkspaceSync'](arg1, arg2, arg3);
+}
+
+export function SyncWorkspaceNow() {
+  return window['go']['main']['App']['SyncWorkspaceNow']();
+}
+
 export function WriteLatexFile(arg1, arg2, arg3) {
   return window['go']['main']['App']['WriteLatexFile'](arg1, arg2, arg3);
 }

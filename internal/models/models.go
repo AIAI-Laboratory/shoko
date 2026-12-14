@@ -6,13 +6,28 @@ type Category struct {
 }
 
 type AppConfig struct {
-	DataDir        string     `json:"dataDir" yaml:"data_dir"`
-	ZoteroAPIURL   string     `json:"zoteroApiUrl" yaml:"zotero_api_url"`
-	ZoteroDBPath   string     `json:"zoteroDbPath" yaml:"zotero_db_path"`
-	WebDAVURL      string     `json:"webdavUrl,omitempty" yaml:"webdav_url,omitempty"`
-	WebDAVUsername string     `json:"webdavUsername,omitempty" yaml:"webdav_username,omitempty"`
-	WebDAVPassword string     `json:"webdavPassword,omitempty" yaml:"webdav_password,omitempty"`
-	Categories     []Category `json:"categories,omitempty" yaml:"categories,omitempty"`
+	DataDir            string     `json:"dataDir" yaml:"data_dir"`
+	ZoteroAPIURL       string     `json:"zoteroApiUrl" yaml:"zotero_api_url"`
+	ZoteroDBPath       string     `json:"zoteroDbPath" yaml:"zotero_db_path"`
+	WebDAVURL          string     `json:"webdavUrl,omitempty" yaml:"webdav_url,omitempty"`
+	WebDAVUsername     string     `json:"webdavUsername,omitempty" yaml:"webdav_username,omitempty"`
+	WebDAVPassword     string     `json:"webdavPassword,omitempty" yaml:"webdav_password,omitempty"`
+	SyncWebDAVURL      string     `json:"syncWebdavUrl,omitempty" yaml:"sync_webdav_url,omitempty"`
+	SyncWebDAVUsername string     `json:"syncWebdavUsername,omitempty" yaml:"sync_webdav_username,omitempty"`
+	SyncWebDAVPassword string     `json:"syncWebdavPassword,omitempty" yaml:"sync_webdav_password,omitempty"`
+	SyncIncludePDFs    bool       `json:"syncIncludePdfs,omitempty" yaml:"sync_include_pdfs,omitempty"`
+	LastSyncAt         string     `json:"lastSyncAt,omitempty" yaml:"last_sync_at,omitempty"`
+	Categories         []Category `json:"categories,omitempty" yaml:"categories,omitempty"`
+}
+
+type WorkspaceSyncReport struct {
+	Uploaded   int      `json:"uploaded"`
+	Downloaded int      `json:"downloaded"`
+	Merged     int      `json:"merged"`
+	Deleted    int      `json:"deleted"`
+	Skipped    int      `json:"skipped"`
+	SyncedAt   string   `json:"syncedAt"`
+	Warnings   []string `json:"warnings,omitempty"`
 }
 
 type ProjectLinks struct {
