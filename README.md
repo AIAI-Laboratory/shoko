@@ -14,6 +14,7 @@ Manage **Research Projects**, read & annotate papers in a **Zotero-style Library
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/LaTeX-Tectonic-059669?style=flat-square" alt="Tectonic LaTeX" />
   <img src="https://img.shields.io/badge/storage-Local%20YAML%20%2F%20MD-2563eb?style=flat-square" alt="Local YAML/MD" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
@@ -222,3 +223,13 @@ Everything is stored locally as plain, human-readable files under `~/Shoko` (con
 ```
 
 </details>
+
+---
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, coding guidelines, and pull request instructions.
+
+## License
+
+Shoko is released under the [MIT License](LICENSE).
